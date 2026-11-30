@@ -3,6 +3,8 @@ const ASSETS = "https://d13e14gtps4iwl.cloudfront.net";
 const PLAYER_PAGE_SIZE = 500;
 const CLUB_MATCH_LIMIT = 50;
 const CLUB_HISTORY_PAGE_SIZE = 100;
+const LISTING_PAGE_SIZE = 50;
+const previousListingStatuses = ["CANCELED", "EXPIRED", "MISSING_PLAYER"];
 export const MATCH_PAGE_SIZE = 25;
 export const SCOUTING_PAGE_SIZE = 50;
 
@@ -238,11 +240,49 @@ export async function walletClubs(wallet) {
   return [...new Map(owned.map(toClub).filter(Boolean).map(club => [club.id, club])).values()];
 }
 
-export async function player(id) {
+async function playerDetail(id) {
   const data = await get("/players/" + id);
   const profile = toPlayer(data?.player ?? data?.data ?? data);
   if (!profile) throw new Error("MFL returned an incomplete player profile.");
-  return profile;
+  return { profile, listing: data?.listing };
+}
+
+export async function player(id) {
+  return (await playerDetail(id)).profile;
+}
+
+function priceListing(raw) {
+  const id = recordId(raw?.listingResourceId);
+  const price = number(raw?.price);
+  if (!id || price === null || price < 0) return null;
+  const createdAt = dateValue(raw.createdDateTime);
+  return { id, price, status: raw.status, createdAt: Number.isFinite(new Date(createdAt).getTime()) ? createdAt : null };
+}
+
+export async function playerListing(id) {
+  const { profile, listing } = await playerDetail(id);
+  if (profile.id !== id) throw new Error("MFL returned a different player.");
+  const available = listing?.status === "AVAILABLE";
+  return { profile, available, current: available ? priceListing(listing) : null };
+}
+
+export async function previousListingPage(profile, cursor) {
+  // The marketplace filters by name. Only actual player IDs identify matching listings.
+  const name = profile.name.slice(0, 20).trimEnd();
+  if (name.length < 3) throw new Error("PlayMFL needs at least three characters to look up a listing history.");
+  const raw = await get("/listings", {
+    type: "PLAYER", view: "full", marketplace: "mfl", name,
+    status: previousListingStatuses.join(","), limit: LISTING_PAGE_SIZE,
+    ...(cursor ? { beforeListingId: cursor } : {}),
+  });
+  const listings = list(raw, "listings", "items", "data");
+  const next = listings.length === LISTING_PAGE_SIZE ? recordId(listings.at(-1)?.listingResourceId) : null;
+  if (listings.length === LISTING_PAGE_SIZE && (!next || next === cursor)) {
+    throw new Error("PlayMFL could not advance to earlier listings. Try again.");
+  }
+  const rows = listings.filter(row => recordId(row?.player?.id) === profile.id && previousListingStatuses.includes(row.status))
+    .map(priceListing).filter(Boolean);
+  return { rows: [...new Map(rows.map(row => [row.id, row])).values()], cursor: next };
 }
 
 export async function club(id) {

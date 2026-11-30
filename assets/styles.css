@@ -113,6 +113,7 @@ img { display: block; max-width: 100%; }
 .main-nav a:hover { color: var(--ink); background: var(--panel-hover); }
 .main-nav a[aria-current="page"] { color: var(--lime); border-color: var(--lime); }
 .main-nav .icon { font-size: 1.15rem; }
+.nav-price-symbol { font-size: 1.15rem; line-height: 1; font-weight: 750; }
 .button {
   min-height: 41px; border: 1px solid var(--line-bright); border-radius: 9px;
   background: var(--panel-raised); color: var(--ink); padding: .54rem .88rem;
@@ -474,14 +475,22 @@ input::placeholder, textarea::placeholder { color: var(--soft); }
 .form-error { margin-top: 8px; color: var(--danger); font-size: .87rem; }
 .sample-button { margin-top: 16px; }
 
-@media (max-width: 950px) {
+.price-lookup { max-width: 30rem; padding: 17px 19px; }
+.price-lookup label { display: block; margin-bottom: 6px; font-size: .875rem; font-weight: 650; }
+.panel-heading .current-listing-price h2 { color: var(--muted); font-size: .875rem; font-weight: 650; letter-spacing: normal; }
+.listing-amount { color: var(--lime-text); font-family: var(--display); font-size: clamp(1.45rem, 3vw, 2rem); font-weight: 800; line-height: 1.2; }
+.price-table td:first-child { white-space: normal; }
+
+@media (max-width: 1080px) {
   .header-inner { padding: 0 25px; gap: 14px; }
-  .main-content, .footer-inner { padding-left: 25px; padding-right: 25px; }
   .main-nav { gap: 2px; }
   .main-nav a { padding-left: 12px; padding-right: 12px; }
+}
+@media (max-width: 950px) {
+  .main-content, .footer-inner { padding-left: 25px; padding-right: 25px; }
   .club-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
-@media (max-width: 900px) {
+@media (max-width: 975px) {
   .header-inner { grid-template-columns: minmax(0, 1fr) auto; gap: 0; padding: 0 15px; min-height: auto; }
   .brand, .header-utilities { margin: 12px 0; }
   .main-nav { grid-column: 1 / -1; grid-row: 2; justify-content: space-between; gap: 0; }
@@ -505,7 +514,7 @@ input::placeholder, textarea::placeholder { color: var(--soft); }
   .metric .metric-value { font-size: 1.55rem; padding-top: 2px; }
   .metric .metric-icon, .metric .metric-detail { display: none; }
   .panel-heading { padding: 14px 12px; min-height: auto; }
-  .scouting-filters, .scouting-status { padding-inline: 12px; }
+  .scouting-filters, .scouting-status, .price-lookup { padding-inline: 12px; }
   .panel-heading .filters { width: 100%; }
   .filters .search-box { flex: 1; min-width: 112px; }
   .search-box input { width: 100%; }
@@ -542,7 +551,7 @@ input::placeholder, textarea::placeholder { color: var(--soft); }
   .timeline { padding: 10px 12px; }
 }
 @media (max-width: 490px) {
-  .main-nav .icon { display: none; }
+  .main-nav :is(.icon, .nav-price-symbol) { display: none; }
   .scouting-filter-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .club-match-side, .club-match-side:last-child { flex-direction: column; align-items: start; gap: 4px; }
   .club-match-side:last-child { align-items: end; }
@@ -559,6 +568,9 @@ input::placeholder, textarea::placeholder { color: var(--soft); }
   .hero h1 { font-size: 2.2rem; }
   .search-box input { width: 100%; }
   .filters .select-box select { font-size: .8rem; }
+}
+@media (max-width: 340px) {
+  .main-nav { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }

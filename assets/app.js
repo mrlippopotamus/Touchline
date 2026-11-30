@@ -1,7 +1,7 @@
 import {
   ATTRIBUTES, MATCH_PAGE_SIZE, POSITIONS, SAMPLE_WALLET, SCOUTING_PAGE_SIZE, SCOUTING_RANGES, club, clubPlayers,
   clubMatches, clubMatchStats, clubPlayerGains, clubProgressionHistories, clubTrainingCoaches,
-  experienceHistory, matchPage, normaliseAddress, number, player, readable,
+  experienceHistory, matchPage, normaliseAddress, number, player, playerListing, previousListingPage, readable,
   recentProgressionSources, scoutingBatch, walletClubs, walletPlayers, walletProgression,
 } from "./mfl.js";
 import { connectWallet, disconnectWallet, watchWallet } from "./wallet.js";
@@ -17,10 +17,13 @@ const clubMatchPageSize = 5;
 const clubMatchRefreshMs = 5 * 60 * 1000;
 const recentProgressionRefreshMs = 5 * 60 * 1000;
 const clubTrainingRefreshMs = 5 * 60 * 1000;
+const listingRefreshMs = 60 * 1000;
 const clubSections = { results: "Results", schedule: "Upcoming matches", squad: "Squad", training: "Training" };
 const numberFormat = new Intl.NumberFormat();
 const xgFormat = new Intl.NumberFormat(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const percentFormat = new Intl.NumberFormat(undefined, { style: "percent" });
+const priceFormat = new Intl.NumberFormat(undefined, { style: "currency", currency: "USD" });
+const listingTime = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
 const dateFormat = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
 const kickoffDate = new Intl.DateTimeFormat(undefined, { weekday: "short", day: "numeric", month: "short", year: "numeric" });
 const kickoffTime = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", timeZoneName: "short" });
@@ -32,6 +35,8 @@ const gainFields = [{ key: "overall", title: "Overall", short: "OVR" }, ...ATTRI
 const scoutingPeriods = [["24H", "Last 24 hours"], ["WEEK", "Last 7 days"], ["MONTH", "Last 30 days"], ["ALL", "All time"]];
 const scoutingDefaults = { position: "", interval: "MONTH", field: "overall", minimum: "" };
 const scouting = { draft: { ...scoutingDefaults }, search: null, order: null, filterError: "" };
+const priceLookup = { draft: null, error: "" };
+const listingStatusLabels = { CANCELED: "Withdrawn", EXPIRED: "Expired", MISSING_PLAYER: "Removed" };
 const scoutingBatchesPerSearch = 5;
 const scoutingPlayerColumns = [
   { key: "name", short: "Player", title: "Player surname", remoteField: "lastName" },
@@ -58,13 +63,15 @@ function chooseWallet(address, mode) {
   try { localStorage.setItem(storageKey, JSON.stringify(wallet)); } catch {}
   filters.clear();
   if (walletDialog.open) walletDialog.close();
-  if (getRoute().id) window.location.hash = "#/players";
+  const route = getRoute();
+  if (route.id && route.section !== "prices") window.location.hash = "#/players";
   else render();
   announcement.textContent = mode === "sample" ? "Viewing sample wallet" : "Viewing wallet " + address;
 }
 
 function getRoute() {
   const [section, id, view, ...extra] = window.location.hash.replace(/^#\/?/, "").split("/");
+  if (section === "prices") return { section, id: !view && !extra.length ? listingPlayerId(id) : "" };
   if (id && /^\d+$/.test(id) && !extra.length) {
     if (section === "players" && !view) return { section, id };
     const clubView = !view || view === "roster" ? "squad" : view;
@@ -72,6 +79,12 @@ function getRoute() {
   }
   if (section === "clubs" || section === "progression" || section === "scouting") return { section };
   return { section: "players" };
+}
+
+function listingPlayerId(value = "") {
+  const text = value.trim().replace(/^#/, "");
+  const id = Number(text);
+  return /^\d+$/.test(text) && Number.isSafeInteger(id) && id >= 0 ? String(id) : "";
 }
 
 function resource(key, load, maxAge = Infinity, cache = resources) {
@@ -891,6 +904,7 @@ function profileHero(person) {
       <div class="profile-meta">${rating(person.overall, " OVR")}${positions(person)}
         ${label ? `<span>${esc(label)}</span>` : ""}<span class="wallet-id">#${person.id}</span>
         <a class="text-button hero-link" href="https://app.playmfl.com/players/${person.id}" target="_blank" rel="noopener noreferrer">View on PlayMFL</a>
+        <a class="text-button hero-link" href="#/prices/${person.id}">Listing prices</a>
       </div>
     </div><div class="profile-picture">${portrait(person)}</div>
   </section>`;
@@ -1021,6 +1035,71 @@ function renderPlayer(id) {
     ${matchesPanel(matches, id)}`;
 }
 
+function listingDate(timestamp) {
+  if (!timestamp) return "—";
+  return `<time datetime="${new Date(timestamp).toISOString()}">${esc(listingTime.format(timestamp))}</time>`;
+}
+
+function previousPricesPanel(profile, entry, currentId) {
+  const heading = `<div class="panel-heading"><div><h2 id="previous-prices-heading" tabindex="-1">Previous listing prices</h2>
+    <p class="heading-meta">Asking prices on withdrawn, expired and removed PlayMFL listings.</p></div></div>`;
+  let body;
+  if (entry.status === "loading") body = loading("Loading previous listing prices", 3);
+  else if (entry.status === "error") body = loadError(entry, "Previous prices couldn't be loaded");
+  else {
+    const rows = entry.value.rows.filter(row => row.id !== currentId)
+      .sort((left, right) => (right.createdAt ?? 0) - (left.createdAt ?? 0));
+    body = rows.length ? `<div class="table-scroll" role="region" aria-label="Previous listing prices" tabindex="0">
+      <table class="data-table price-table"><thead><tr>
+        <th scope="col">Listed on</th><th scope="col">Asking price</th><th scope="col">Status</th>
+      </tr></thead><tbody>${rows.map(row => `<tr><td>${listingDate(row.createdAt)}</td>
+        <td class="number"><strong>${esc(priceFormat.format(row.price))}</strong></td>
+        <td>${listingStatusLabels[row.status]}</td></tr>`).join("")}</tbody></table></div>`
+      : notice("No previous prices found", entry.value.cursor ? "Check earlier listings for more prices for this player." : "PlayMFL returned no previous listings for this player.");
+    if (entry.value.cursor) body += `<div class="table-footer">
+      <span>${showNumber(rows.length)} ${rows.length === 1 ? "price" : "prices"} loaded</span>
+      <button class="button" id="earlier-prices" type="button" data-action="earlier-prices" data-id="${profile.id}" ${entry.loadingMore ? "disabled" : ""}>${entry.loadingMore ? "Loading…" : "Load earlier listings"}</button>
+    </div>`;
+    if (entry.pageError) body += `<p class="match-state" role="alert">${esc(entry.pageError)}</p>`;
+  }
+  return `<section class="panel section-gap" aria-labelledby="previous-prices-heading">${heading}${body}</section>`;
+}
+
+function renderListingPrices(id) {
+  const search = pageHero("Listing prices", "Search a player ID to see their current and previous asking prices on PlayMFL.", false) +
+    `<section class="panel section-gap" aria-label="Player ID lookup">
+      <form class="price-lookup" id="price-lookup" novalidate>
+        <label for="price-player-id">Player ID</label>
+        <div class="wallet-form-row">
+          <input id="price-player-id" name="playerId" type="text" inputmode="numeric" autocomplete="off" spellcheck="false"
+            placeholder="e.g. 270779" value="${esc(priceLookup.draft ?? id)}" aria-describedby="price-lookup-error"${priceLookup.error ? ' aria-invalid="true"' : ""}>
+          <button class="button primary" type="submit">Search</button>
+        </div>
+        <p class="form-error" id="price-lookup-error" role="alert"${priceLookup.error ? "" : " hidden"}>${esc(priceLookup.error)}</p>
+      </form>
+    </section>`;
+  if (!id) return search;
+  const detail = resource("listing-player:" + id, () => playerListing(id), listingRefreshMs);
+  if (detail.status !== "ready") {
+    const body = detail.status === "loading"
+      ? loading("Loading listing for player " + id, 2) : loadError(detail, "Player couldn't be loaded");
+    return search + `<section class="panel section-gap" aria-label="Player listing">${body}</section>`;
+  }
+  const { profile, current, available } = detail.value;
+  const previous = resource("listing-history:" + id, () => previousListingPage(profile), listingRefreshMs);
+  const amount = current ? priceFormat.format(current.price) : available ? "Price unavailable" : "No active listing";
+  return search + `<section class="panel section-gap" aria-labelledby="current-price-heading">
+    <div class="panel-heading">
+      ${playerName(profile)}
+      <div class="current-listing-price">
+        <h2 id="current-price-heading">Current asking price</h2>
+        <p class="listing-amount number">${esc(amount)}</p>
+        ${current?.createdAt ? `<p class="heading-meta">Listed ${listingDate(current.createdAt)}</p>` : ""}
+      </div>
+    </div>
+  </section>` + previousPricesPanel(profile, previous, current?.id);
+}
+
 function drawChart(canvas, points) {
   const bounds = canvas.getBoundingClientRect();
   if (!bounds.width) return;
@@ -1113,6 +1192,7 @@ function render(preserveFocus = false) {
   if (page.section === "clubs") view = page.id ? renderClub(page.id, page.view) : renderClubs();
   else if (page.section === "progression") view = renderProgression();
   else if (page.section === "scouting") view = renderScouting();
+  else if (page.section === "prices") view = renderListingPrices(page.id);
   else view = page.id ? renderPlayer(page.id) : renderPlayers();
   chartObserver?.disconnect();
   main.innerHTML = view;
@@ -1144,6 +1224,14 @@ function render(preserveFocus = false) {
 }
 
 function changeFilter(event) {
+  if (event.target.id === "price-player-id") {
+    priceLookup.draft = event.target.value;
+    if (priceLookup.error) {
+      priceLookup.error = "";
+      render(true);
+    }
+    return;
+  }
   if (event.target.form?.id === "scouting-filters") {
     scouting.draft[event.target.name] = event.target.value;
     return;
@@ -1246,6 +1334,33 @@ async function loadEarlierMatches(id) {
   }
 }
 
+async function loadEarlierPrices(id) {
+  const key = "listing-history:" + id;
+  const entry = resources.get(key);
+  const profile = resources.get("listing-player:" + id)?.value?.profile;
+  if (!profile || !entry?.value?.cursor || entry.loadingMore) return;
+  entry.loadingMore = true;
+  entry.pageError = "";
+  render(true);
+  try {
+    const next = await previousListingPage(profile, entry.value.cursor);
+    const unique = new Map([...entry.value.rows, ...next.rows].map(row => [row.id, row]));
+    entry.value = { rows: [...unique.values()], cursor: next.cursor };
+    entry.loadedAt = Date.now();
+    announcement.textContent = showNumber(unique.size) + " previous listing prices loaded";
+  } catch (error) {
+    entry.pageError = error.message;
+  } finally {
+    entry.loadingMore = false;
+    const route = getRoute();
+    if (route.section === "prices" && route.id === id && resources.get(key) === entry) {
+      render(true);
+      const control = document.getElementById("earlier-prices") || document.getElementById("previous-prices-heading");
+      control?.focus({ preventScroll: true });
+    }
+  }
+}
+
 document.addEventListener("click", event => {
   const button = event.target.closest("button[data-action]");
   if (!button) return;
@@ -1298,6 +1413,9 @@ document.addEventListener("click", event => {
     case "earlier-matches":
       loadEarlierMatches(button.dataset.id);
       break;
+    case "earlier-prices":
+      void loadEarlierPrices(button.dataset.id);
+      break;
     case "scouting-reset":
       scouting.draft = { ...scoutingDefaults };
       scouting.order = null;
@@ -1320,6 +1438,26 @@ document.addEventListener("click", event => {
 main.addEventListener("input", event => { if (event.target.tagName === "INPUT") changeFilter(event); });
 main.addEventListener("change", event => { if (event.target.tagName === "SELECT") changeFilter(event); });
 main.addEventListener("submit", event => {
+  if (event.target.id === "price-lookup") {
+    event.preventDefault();
+    const input = document.getElementById("price-player-id");
+    const id = listingPlayerId(input.value);
+    if (!id) {
+      priceLookup.draft = input.value;
+      priceLookup.error = "Enter a numeric PlayMFL player ID.";
+      render(true);
+      document.getElementById("price-player-id").focus();
+      return;
+    }
+    priceLookup.draft = null;
+    priceLookup.error = "";
+    resources.delete("listing-player:" + id);
+    resources.delete("listing-history:" + id);
+    const hash = "#/prices/" + id;
+    if (location.hash === hash) render(true);
+    else location.hash = hash;
+    return;
+  }
   if (event.target.id !== "scouting-filters") return;
   event.preventDefault();
   const values = Object.fromEntries(new FormData(event.target));
@@ -1355,6 +1493,8 @@ document.querySelector(".skip-link").addEventListener("click", event => {
   main.focus();
 });
 window.addEventListener("hashchange", () => {
+  priceLookup.draft = null;
+  priceLookup.error = "";
   render();
   window.scrollTo(0, 0);
   main.focus({ preventScroll: true });
