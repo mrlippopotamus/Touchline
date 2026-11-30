@@ -1,4 +1,4 @@
-import { key } from "./matches.js";
+import { engineKey, key } from "./matches.js";
 
 const WORKBOOK_OURS = [
   "4-1-2-1-2", "4-1-2-1-2 (narrow)", "4-1-3-2", "4-2-2-2",
@@ -86,6 +86,12 @@ export function analyse(matches) {
     ourFormations: formationList(WORKBOOK_OURS, rows, "ourFormation"),
     oppFormations: formationList(WORKBOOK_OPPOSITION, rows, "oppFormation"),
   };
+}
+
+export function engineModel(model, engines) {
+  if (!engines) return model;
+  const rows = model.rows.filter(row => engines.has(engineKey(row.engineVersion)));
+  return rows.length === model.rows.length ? model : analyse(rows);
 }
 
 export function summarize(rows) {

@@ -1,8 +1,8 @@
-import { DEFAULT_OPPOSITION, DEFAULT_PRIOR, analyse, analyseMatch, pairKey, summarize } from "./analysis.js";
+import { DEFAULT_OPPOSITION, DEFAULT_PRIOR, analyse, analyseMatch, engineModel, pairKey, summarize } from "./analysis.js";
 import { FIELDS, TEMPLATE, fromFile, fromPaste, review } from "./import.js";
-import { latestMflFinals, reportedMflStats } from "./live.js";
-import { CLUBS, IMPORT_SIZE, LIVE_REFRESH_MS, hasMatchAnalysis } from "./matches.js";
-import { beginMflRefresh, clearSavedMatches, importMatches, readMatches, readSyncStatus, removeSavedMatch, saveMflRefresh, saveMflStats } from "./browser-store.js";
+import { latestMflFinals, reportedMflEngine, reportedMflStats } from "./live.js";
+import { CLUBS, IMPORT_SIZE, LIVE_REFRESH_MS, engineKey, engineLabel, hasMatchAnalysis, orderedEngines, selectedEngines } from "./matches.js";
+import { beginMflRefresh, clearSavedMatches, importMatches, readMatches, readSyncStatus, removeSavedMatch, saveEngineVersions, saveMflRefresh, saveMflStats } from "./browser-store.js";
 import { MATCH_HEADERS, clubOptions, confidence, displayDate, escape, format, matchCells, matchesView, matchupsView, matrixView, pickerView, resultBadge, select } from "./views.js";
 
 const app = document.querySelector("#app");
@@ -14,8 +14,9 @@ const checkTime = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "sho
 const views = { matrix: matrixView, picker: pickerView, matchups: matchupsView, matches: matchesView };
 const state = {
   club: CLUBS[0].name, metric: "performance", matrixOpponent: "",
+  matrixEngines: "latest", matrixEngineOrder: "newest",
   matchupsMetric: "results", matchupsFormation: "",
-  matchesClub: "", competition: "", matchesVenue: "", query: "", matchPair: null, page: 0,
+  matchesClub: "", competition: "", matchesVenue: "", matchesEngines: null, query: "", matchPair: null, page: 0,
   picker: { club: CLUBS[0].name, opponent: DEFAULT_OPPOSITION, ownOvr: 750, opponentOvr: 750, venue: "Either", prior: DEFAULT_PRIOR },
 };
 
@@ -24,6 +25,8 @@ let model = analyse(matches);
 let ready = false;
 let busy = false;
 let syncing = false;
+let engineSyncing = false;
+const checkedEngines = new Set();
 let resultsGeneration = 0;
 let mflCheckTimer;
 let imports = [];
@@ -37,7 +40,7 @@ function currentView() {
   return Object.hasOwn(views, hash) ? hash : "matrix";
 }
 
-function render(focusName) {
+function render(focusName, focusValue) {
   const view = currentView();
   for (const link of document.querySelectorAll("#nav a")) {
     if (link.dataset.view === view) {
@@ -46,12 +49,16 @@ function render(focusName) {
     } else link.removeAttribute("aria-current");
   }
   if (!ready) return;
-  app.innerHTML = (view === "matches" ? pendingScores() : "") + views[view](model, state) + (view === "matches" ? `
+  app.innerHTML = (view === "matches" ? pendingScores() : "") + views[view](model, state, matches) + (view === "matches" ? `
     <section class="panel section-gap" aria-labelledby="match-data-title"><div class="panel-heading">
-      <div><h2 id="match-data-title">Match data</h2><p class="heading-meta">Start a new results history after a match engine update.</p></div>
+      <div><h2 id="match-data-title">Match data</h2><p class="heading-meta">Clear the history and collect matches from the reset time.</p></div>
       <button class="button danger" type="button" data-action="clear-matches">Clear all matches</button>
     </div></section>` : "");
-  if (focusName) app.querySelector('[name="' + CSS.escape(focusName) + '"]')?.focus({ preventScroll: true });
+  if (focusName) {
+    const fields = app.querySelectorAll('[name="' + CSS.escape(focusName) + '"]');
+    const field = focusValue === undefined ? fields[0] : [...fields].find(field => field.value === focusValue);
+    field?.focus({ preventScroll: true });
+  }
 }
 
 function navigate(view) {
@@ -80,19 +87,22 @@ async function loadMatches() {
   const active = document.activeElement;
   const focusName = app.contains(active) ? active.name : "";
   const draft = focusName === "search" ? active.value : null;
-  render(focusName);
+  render(focusName, active.type === "checkbox" ? active.value : undefined);
   const search = app.querySelector('[name="search"]');
   if (draft !== null && search) search.value = draft;
 }
 
 function pendingScores() {
-  const pending = matches.filter(match => !hasMatchAnalysis(match)).sort((a, b) => b.date.localeCompare(a.date) || b.id - a.id);
+  if (state.matchPair) return "";
+  const pending = matches.filter(match => !hasMatchAnalysis(match)
+    && (!state.matchesEngines || state.matchesEngines.has(engineKey(match.engineVersion))))
+    .sort((a, b) => b.date.localeCompare(a.date) || b.id - a.id);
   if (!pending.length) return "";
   return `<section class="panel mfl-pending" aria-labelledby="pending-title">
     <div class="panel-heading"><div><h2 id="pending-title">Latest final scores</h2>
       <p class="heading-meta">MFL scores appear here while match stats are being prepared.</p></div></div>
     <ul>${pending.map(match => `<li><div><strong>${escape(match.home)} <span>${match.homeScore}–${match.awayScore}</span> ${escape(match.away)}</strong>
-      <small>${displayDate(match.date)} · ${escape(match.competition || "MFL")}</small></div>
+      <small>${displayDate(match.date)} · ${escape(match.competition || "MFL")} · ${escape(engineLabel(match.engineVersion))}</small></div>
       <small>${match.status === "FORFEITED" ? "Forfeited" : "Match stats pending"}</small></li>`).join("")}</ul>
   </section>`;
 }
@@ -107,16 +117,55 @@ async function saveOfficialScores({ lease, historyStart, resetAt }) {
 }
 
 async function saveOfficialReports(pending, resetAt) {
+  const generation = resultsGeneration;
   const checked = new Set();
   let saved = false;
   while (pending.length) {
     for (const id of pending) checked.add(id);
     const reports = await Promise.all(pending.map(reportedMflStats));
     const result = await saveMflStats(reports, resetAt);
-    saved ||= reports.some(report => report.stats);
+    saved ||= reports.some(report => report.stats || report.engineVersion);
     pending = (result.pending ?? []).filter(id => !checked.has(id));
   }
   if (saved) await loadMatches();
+}
+
+async function backfillEngines(resetAt) {
+  if (engineSyncing || document.hidden) return;
+  const missing = [...new Set(matches.filter(match => match.mflId && !match.engineVersion && !checkedEngines.has(match.mflId))
+    .map(match => match.mflId))];
+  if (!missing.length) return;
+  const generation = resultsGeneration;
+  const batch = [];
+  engineSyncing = true;
+  try {
+    for (const [index, id] of missing.entries()) {
+      if (generation !== resultsGeneration || document.hidden) break;
+      try {
+        const match = await reportedMflEngine(id);
+        if (generation !== resultsGeneration) return;
+        if (match.engineVersion) batch.push(match);
+        else checkedEngines.add(id);
+      } catch (error) {
+        if (error.status !== 404) break;
+        if (generation === resultsGeneration) checkedEngines.add(id);
+      }
+      if (batch.length === 10) {
+        await saveEngineVersions(batch, resetAt);
+        batch.length = 0;
+        await loadMatches();
+      }
+      if (index < missing.length - 1) await new Promise(resolve => window.setTimeout(resolve, 1100));
+    }
+    if (batch.length && generation === resultsGeneration) {
+      await saveEngineVersions(batch, resetAt);
+      await loadMatches();
+    }
+  } catch {
+    // The next Results check can retry any versions that were not saved.
+  } finally {
+    engineSyncing = false;
+  }
 }
 
 function mflCheckStatus({ checkedAt, resetAt }) {
@@ -148,6 +197,7 @@ async function refreshFromMfl(manual = false) {
     if (generation !== resultsGeneration) return;
     syncStatus.textContent = result.problem || mflCheckStatus(result);
     if (result.pending?.length) await saveOfficialReports(result.pending, result.resetAt);
+    if (generation === resultsGeneration) void backfillEngines(result.resetAt ?? null);
   } catch {
     if (generation === resultsGeneration) syncStatus.textContent = "The MFL check could not complete. Touchline will retry automatically.";
   } finally {
@@ -192,11 +242,14 @@ function detailMetrics(items) {
 
 function pairDetails(dataset) {
   const { our, opp, club } = dataset;
-  activePair = { our, opp, club };
+  const engines = selectedEngines(model.rows, state.matrixEngines);
+  activePair = { our, opp, club, engines };
   const pair = pairKey(our, opp);
-  const rows = model.rows.filter(row => (!club || club === row.club) && pairKey(row.ourFormation, row.oppFormation) === pair);
+  const rows = engineModel(model, engines).rows.filter(row => (!club || club === row.club) && pairKey(row.ourFormation, row.oppFormation) === pair);
   const summary = summarize(rows);
-  const line = rows.length + (rows.length === 1 ? " match" : " matches") + " · " + (club || "All clubs");
+  const versions = orderedEngines(rows);
+  const versionText = versions.length === 1 ? engineLabel(versions[0]) : versions.length + " engine versions";
+  const line = rows.length + (rows.length === 1 ? " match" : " matches") + " · " + (club || "All clubs") + " · " + versionText;
   const metrics = detailMetrics([
     ["W–D–L", summary.wins + "–" + summary.draws + "–" + summary.losses],
     ["Performance index", format(summary.performance, true)],
@@ -207,7 +260,7 @@ function pairDetails(dataset) {
   ]);
   const list = rows.slice().sort((left, right) => right.date.localeCompare(left.date)).slice(0, 5).map(row => `
     <li><button class="text-button" data-action="match" data-id="${row.id}">${escape(row.opponent)}</button>
-      <span>${displayDate(row.date)} · ${resultBadge(row.result)} ${row.gf}–${row.ga}</span></li>`).join("");
+      <span>${displayDate(row.date)} · ${resultBadge(row.result)} ${row.gf}–${row.ga}${versions.length > 1 ? " · " + escape(engineLabel(row.engineVersion)) : ""}</span></li>`).join("");
   showDialog(our + " vs " + opp, line, metrics + '<ul class="mini-list">' + list + "</ul>",
     '<button class="button primary" data-action="view-pair">View matches</button>');
 }
@@ -215,7 +268,7 @@ function pairDetails(dataset) {
 function matchDetails(row) {
   const info = detailMetrics([
     ["Our formation", row.ourFormation], ["Opponent formation", row.oppFormation],
-    ["Score", row.result + " · " + row.gf + "–" + row.ga],
+    ["Score", row.result + " · " + row.gf + "–" + row.ga], ["Engine version", row.engineVersion || "Unknown"],
     ["xG for / against", format(row.xgFor) + " / " + format(row.xgAgainst)],
     ["OVR for / against", row.ourOvr + " / " + row.oppOvr], ["OVR difference", format(row.ovrDiff, true)],
     ["Actual points", row.points], ["Expected points", format(row.expectedPoints)], ["Performance index", format(row.performance, true)],
@@ -259,9 +312,12 @@ async function clearMatches(resetAt) {
   try {
     const result = await clearSavedMatches(resetAt);
     resultsGeneration++;
+    checkedEngines.clear();
     matches = [];
     state.page = 0;
     state.matchPair = null;
+    state.matrixEngines = "latest";
+    state.matchesEngines = null;
     rebuild();
     dialog.close();
     render();
@@ -449,7 +505,12 @@ document.addEventListener("click", event => {
     case "close": dialog.close(); break;
     case "retry": start(); break;
     case "cell": pairDetails(button.dataset); break;
-    case "match": if (row) matchDetails(row); break;
+    case "match": {
+      const engines = currentView() === "matches" ? state.matchesEngines : activePair?.engines;
+      const detail = engines && row ? engineModel(model, engines).rows.find(match => match.id === row.id) : row;
+      if (detail) matchDetails(detail);
+      break;
+    }
     case "remove": if (row) confirmRemove(row); break;
     case "confirm-remove": if (row) void removeMatch(row.id); break;
     case "clear-matches": void confirmClearMatches(); break;
@@ -458,8 +519,14 @@ document.addEventListener("click", event => {
     case "preview-paste": previewPasted(); break;
     case "confirm-import": void saveImport(); break;
     case "template": downloadTemplate(); break;
+    case "all-engines":
+    case "latest-engine":
+      state[button.dataset.engineFilter] = action === "all-engines" ? null : "latest";
+      state.page = 0;
+      render(button.name);
+      break;
     case "view-pair":
-      Object.assign(state, { matchesClub: activePair.club, matchPair: activePair, matchesVenue: "", competition: "", query: "", page: 0 });
+      Object.assign(state, { matchesClub: activePair.club, matchPair: activePair, matchesVenue: "", matchesEngines: activePair.engines, competition: "", query: "", page: 0 });
       dialog.close();
       navigate("matches");
       break;
@@ -476,7 +543,8 @@ document.addEventListener("click", event => {
   }
 });
 
-const regularFields = new Set(["club", "metric", "matrixOpponent", "matchupsFormation", "matchupsMetric", "matchesClub", "competition", "matchesVenue"]);
+const regularFields = new Set(["club", "metric", "matrixOpponent", "matrixEngineOrder",
+  "matchupsFormation", "matchupsMetric", "matchesClub", "competition", "matchesVenue"]);
 const pickerFields = new Set(["pickerClub", "opponent", "ownOvr", "opponentOvr", "venue", "prior"]);
 document.addEventListener("change", event => {
   const field = event.target;
@@ -495,7 +563,11 @@ document.addEventListener("change", event => {
     if (sheet || club || map) updateImportReview();
     return;
   }
-  if (regularFields.has(name)) {
+  if (name === "matrixEngines" || name === "matchesEngines") {
+    state[name] = new Set([...app.querySelectorAll(`input[name="${name}"]:checked`)].map(input => input.value));
+    state.page = 0;
+    render(name, value);
+  } else if (regularFields.has(name)) {
     state[name] = value;
     state.page = 0;
     render(name);

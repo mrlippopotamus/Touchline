@@ -1,5 +1,5 @@
-import { CLUBS, key } from "./matches.js";
-import { formationMatchups, formationPicker, matrix, pairKey, summarize } from "./analysis.js";
+import { CLUBS, engineKey, engineLabel, key, orderedEngines, selectedEngines } from "./matches.js";
+import { engineModel, formationMatchups, formationPicker, matrix, pairKey, summarize } from "./analysis.js";
 
 export const PAGE_SIZE = 25;
 
@@ -30,6 +30,25 @@ export function select(name, label, options, current) {
   return `<label class="field">${escape(label)}<span class="select-box"><select name="${escape(name)}">${choices}</select><span class="icon" aria-hidden="true">expand_more</span></span></label>`;
 }
 
+function engineFilter(name, versions, selected, showLatest = false) {
+  if (!versions.length) return "";
+  const choices = versions.map(version => {
+    const key = engineKey(version);
+    return `<label class="engine-choice"><input type="checkbox" name="${name}" value="${escape(key)}"${!selected || selected.has(key) ? " checked" : ""}>
+      <span>${escape(version ?? engineLabel(version))}</span></label>`;
+  }).join("");
+  return `<fieldset class="engine-filter">
+    <legend>Engine versions</legend>
+    <div class="engine-filter-body">
+      <div class="engine-choices">${choices}</div>
+      <div class="engine-actions">
+        <button type="button" class="text-button" name="${name}-all" data-action="all-engines" data-engine-filter="${name}">Select all</button>
+        ${showLatest ? `<button type="button" class="text-button" name="${name}-latest" data-action="latest-engine" data-engine-filter="${name}">Latest only</button>` : ""}
+      </div>
+    </div>
+  </fieldset>`;
+}
+
 export function confidence(label) {
   return `<span class="confidence ${label.toLowerCase()}">${label}</span>`;
 }
@@ -53,13 +72,12 @@ function tone(value, isCount) {
   return (value > 0 ? "positive" : "negative") + intensity;
 }
 
-export function matrixView(model, state) {
-  const rows = model.rows.filter(row => !state.club || row.club === state.club);
-  const stats = summarize(rows);
+const matrixMetrics = [["performance", "Performance index"], ["adjusted", "OVR-adjusted xG"], ["count", "Match count"]];
+
+function matrixTable(model, state, rows) {
   const cells = matrix(rows);
   const opponents = state.matrixOpponent ? [state.matrixOpponent] : model.oppFormations;
-  const metrics = [["performance", "Performance index"], ["adjusted", "OVR-adjusted xG"], ["count", "Match count"]];
-  const metricName = metrics.find(([id]) => id === state.metric)[1];
+  const metricName = matrixMetrics.find(([id]) => id === state.metric)[1];
   const countMode = state.metric === "count";
   const columns = opponents.map(name => `<th scope="col">${escape(name)}</th>`).join("");
   const body = model.ourFormations.map(ours => {
@@ -71,12 +89,32 @@ export function matrixView(model, state) {
       const decision = countMode ? String(value) : format(value, true);
       const description = ours + " vs " + opp + ", " + metricName + " " + decision + ", " + pair.length + " matches";
       return `<td><button class="matrix-cell ${tone(value, countMode)}" data-action="cell"
-        data-our="${escape(ours)}" data-opp="${escape(opp)}" data-club="${escape(state.club)}" aria-label="${escape(description)}">
+        data-our="${escape(ours)}" data-opp="${escape(opp)}" data-club="${escape(state.club)}"
+        aria-label="${escape(description)}">
         <b>${decision}</b><small>${countMode ? summary.evidence : pair.length + (pair.length === 1 ? " match" : " matches")}</small>
       </button></td>`;
     }).join("");
     return `<tr><th scope="row">${escape(ours)}</th>${row}</tr>`;
   }).join("");
+  return `<div class="matrix-scroll" role="region" tabindex="0" aria-label="Formation matrix">
+        <table class="matrix-table"><thead><tr><th scope="col">Our formation</th>${columns}</tr></thead><tbody>${body}</tbody></table>
+      </div>
+      <div class="table-footer">
+        <span class="legend">${countMode ? '<i class="swatch positive"></i> 1–4 matches <i class="swatch positive strong"></i> 5+ matches' : '<i class="swatch negative strong"></i> Below zero <i class="swatch balanced"></i> Zero <i class="swatch positive strong"></i> Above zero'} <i class="swatch unplayed"></i> No matches</span>
+        ${opponents.length > 6 ? "<span>Scroll across for more formations</span>" : ""}
+      </div>`;
+}
+
+export function matrixView(model, state) {
+  const versions = orderedEngines(model.rows, state.matrixEngineOrder);
+  const engines = selectedEngines(model.rows, state.matrixEngines);
+  const filtered = engineModel(model, engines);
+  const rows = filtered.rows.filter(row => (!state.club || row.club === state.club)
+    && (!state.matrixOpponent || row.oppFormation === state.matrixOpponent));
+  const stats = summarize(rows);
+  let emptyMessage = "No matches fit the selected filters.";
+  if (!versions.length) emptyMessage = "Import matches to fill the matrix.";
+  else if (engines?.size === 0) emptyMessage = "Select one or more engine versions.";
   const winRate = stats.count ? Math.round(100 * stats.wins / stats.count) + "%" : "—";
   const resultLine = stats.wins + " W  ·  " + stats.draws + " D  ·  " + stats.losses + " L";
   return `<section class="metric-grid results-metrics" aria-label="Club summary">
@@ -90,22 +128,18 @@ export function matrixView(model, state) {
         <div><h2 id="matrix-title">Counter matrix</h2><p class="heading-meta">Select a formation matchup to see the match evidence.</p></div>
         <div class="field-row">
           ${select("club", "Club", clubOptions(), state.club)}
-          ${select("metric", "Metric", metrics, state.metric)}
+          ${select("metric", "Metric", matrixMetrics, state.metric)}
           ${select("matrixOpponent", "Opponent formation", [["", "All formations"], ...model.oppFormations], state.matrixOpponent)}
+          ${versions.length > 1 ? select("matrixEngineOrder", "Engine order", [["newest", "Newest first"], ["oldest", "Oldest first"]], state.matrixEngineOrder) : ""}
         </div>
       </div>
-      ${stats.count ? `<div class="matrix-scroll" role="region" tabindex="0" aria-label="Formation counter matrix. Scroll for more columns.">
-        <table class="matrix-table"><thead><tr><th scope="col">Our formation</th>${columns}</tr></thead><tbody>${body}</tbody></table>
-      </div>
-      <div class="table-footer">
-        <span class="legend">${countMode ? '<i class="swatch positive"></i> 1–4 matches <i class="swatch positive strong"></i> 5+ matches' : '<i class="swatch negative strong"></i> Below zero <i class="swatch balanced"></i> Zero <i class="swatch positive strong"></i> Above zero'} <i class="swatch unplayed"></i> No matches</span>
-        ${opponents.length > 6 ? "<span>Scroll across for more formations</span>" : ""}
-      </div>` : empty("Import matches for this club to fill the matrix.")}
+      ${engineFilter("matrixEngines", versions, engines, true)}
+      ${rows.length ? matrixTable(filtered, state, rows) : empty(emptyMessage)}
     </section>
     <details class="method">
       <summary>How the metrics are calculated</summary>
       <p><b>Performance index</b> is actual points minus expected points, plus 0.45 × xG difference. Expected points are calculated from the OVR difference using the workbook’s logistic formula.</p>
-      <p><b>OVR-adjusted xG</b> is observed xG difference minus the xG difference predicted from OVR. The linear fit uses all imported club results.</p>
+      <p><b>OVR-adjusted xG</b> is observed xG difference minus the xG difference predicted from OVR. The model uses all matches from the selected engine versions.</p>
       <p><b>Evidence</b> is low for 1–4 matches, medium for 5–9 and high for 10 or more.</p>
     </details>`;
 }
@@ -210,7 +244,7 @@ export function resultBadge(result) {
   return `<span class="result ${result.toLowerCase()}" aria-label="${labels[result]}">${result}</span>`;
 }
 
-export const MATCH_HEADERS = "<th>Date / Competition</th><th>Club / Venue</th><th>Opponent</th><th>Score</th><th>Formations</th><th>xG for / against</th><th>OVR diff.</th>";
+export const MATCH_HEADERS = "<th>Date / Competition</th><th>Club / Venue</th><th>Opponent</th><th>Score</th><th>Formations</th><th>xG for / against</th><th>OVR diff.</th><th>Engine version</th>";
 
 export function matchCells(row, linkOpponent = false) {
   const opponent = escape(row.opponent);
@@ -224,7 +258,8 @@ export function matchCells(row, linkOpponent = false) {
     <td>${resultBadge(row.result)} <b>${row.gf}–${row.ga}</b></td>
     <td>${escape(row.ourFormation)}<small>vs ${escape(row.oppFormation)}</small></td>
     <td>${format(row.xgFor)} / ${format(row.xgAgainst)}</td>
-    <td>${format(row.ovrDiff, true)}</td>`;
+    <td>${format(row.ovrDiff, true)}</td>
+    <td>${escape(row.engineVersion || "Unknown")}</td>`;
 }
 
 function filterMatches(rows, state) {
@@ -234,12 +269,13 @@ function filterMatches(rows, state) {
     && (!competition || row.competition === competition)
     && (!matchesVenue || row.venue === matchesVenue)
     && (!matchPair || pairKey(row.ourFormation, row.oppFormation) === pairKey(matchPair.our, matchPair.opp))
-    && (!query || key([row.club, row.opponent, row.competition, row.date, row.ourFormation, row.oppFormation, row.reference].join(" ")).includes(key(query)))
+    && (!query || key([row.club, row.opponent, row.competition, row.date, row.ourFormation, row.oppFormation, row.reference, row.engineVersion].join(" ")).includes(key(query)))
   ).sort((left, right) => right.date.localeCompare(left.date) || right.id - left.id);
 }
 
-export function matchesView(model, state) {
-  const filtered = filterMatches(model.rows, state);
+export function matchesView(model, state, matches = model.rows) {
+  const filtered = filterMatches(engineModel(model, state.matchesEngines).rows, state);
+  const versions = orderedEngines(matches);
   const competitions = [...new Set(model.rows.map(row => row.competition).filter(Boolean))].sort((a, b) => a.localeCompare(b, "en-GB"));
   const page = Math.min(state.page, Math.max(0, Math.ceil(filtered.length / PAGE_SIZE) - 1));
   const start = page * PAGE_SIZE;
@@ -256,6 +292,7 @@ export function matchesView(model, state) {
           <form class="search-form" id="match-search"><label class="field">Search matches<input name="search" type="search" value="${escape(state.query)}" placeholder="Club, opponent or date"></label><button class="button secondary">Search</button></form>
         </div>
       </div>
+      ${engineFilter("matchesEngines", versions, state.matchesEngines)}
       ${state.matchPair ? `<div class="filter-tag">${escape(state.matchPair.our)} vs ${escape(state.matchPair.opp)} <button class="text-button" data-action="clear-pair">Clear matchup filter</button></div>` : ""}
       ${body ? `<div class="table-scroll" tabindex="0" role="region" aria-label="Recorded matches">
         <table class="data-table matches-table"><thead><tr>${MATCH_HEADERS}<th>Actions</th></tr></thead><tbody>${body}</tbody></table>

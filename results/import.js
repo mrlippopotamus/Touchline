@@ -17,9 +17,10 @@ export const FIELDS = [
   ["competition", "Competition", ["league", "tournament", "event"], false],
   ["club", "Club", ["tracked club", "team sheet", "source club", "source"], false],
   ["reference", "Match ID", ["fixture id", "game id", "match reference"], false],
+  ["engineVersion", "Engine version", ["engine", "match engine", "match engine version"], false],
 ];
 
-export const TEMPLATE = "Date,Competition,Home Team,Home Score,Away Team,Away Score,Home Formation,Away Formation,Home xG,Away xG,Home Rating,Away Rating,Club,Match ID\n";
+export const TEMPLATE = "Date,Competition,Home Team,Home Score,Away Team,Away Score,Home Formation,Away Formation,Home xG,Away xG,Home Rating,Away Rating,Club,Match ID,Engine version\n";
 
 const headerKey = text => matchText(text).toLowerCase().replace(/[^a-z0-9]/g, "");
 const headersByField = new Map(FIELDS.map(([field, label, aliases]) => [field, [label, ...aliases].map(headerKey)]));

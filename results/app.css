@@ -19,6 +19,20 @@
 .search-form > .field { flex: 1; }
 .picker-controls { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 12px; padding: 0 19px 18px; }
 
+.engine-filter { min-width: 0; border: 0; margin: 0; padding: 0 19px 16px; }
+.engine-filter legend { padding: 0; margin-bottom: 5px; color: var(--muted); font-size: .875rem; font-weight: 650; }
+.engine-filter-body, .engine-choices, .engine-actions { display: flex; flex-wrap: wrap; align-items: center; }
+.engine-filter-body, .engine-actions { gap: 7px 13px; }
+.engine-choices { gap: 7px; min-width: 0; }
+.engine-choice {
+  display: inline-flex; align-items: center; gap: 7px; max-width: 100%; min-height: 38px;
+  border: 1px solid var(--line); border-radius: 8px; padding: 5px 10px;
+  color: var(--muted); font-size: .875rem; font-weight: 650; cursor: pointer;
+}
+.engine-choice:has(input:checked) { border-color: var(--line-bright); background: var(--panel-raised); color: var(--lime-text); }
+.engine-choice input { flex: none; margin: 0; cursor: inherit; }
+.engine-choice span { overflow-wrap: anywhere; }
+.engine-actions .text-button { min-height: 36px; }
 .matrix-scroll, .results-page .table-scroll { overflow: auto; scrollbar-color: var(--line-bright) var(--panel-inset); overscroll-behavior-x: contain; }
 :is(.matrix-scroll, .results-page .table-scroll):focus-visible { outline-offset: -3px; }
 .matrix-scroll { max-height: 610px; border-top: 1px solid var(--line); }
@@ -155,7 +169,7 @@ input[type="checkbox"] { width: 17px; height: 17px; padding: 0; accent-color: va
   .field-row { width: 100%; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .field-row > .field { max-width: none; }
   .search-form { grid-column: 1 / -1; }
-  .picker-controls, .mfl-pending ul { padding-inline: 12px; }
+  .picker-controls, .mfl-pending ul, .engine-filter { padding-inline: 12px; }
   .matrix-table th:first-child { min-width: 116px; max-width: 116px; padding-left: 10px; }
   .matrix-table th { min-width: 94px; max-width: 112px; }
   .matrix-cell { min-width: 76px; }

@@ -9,6 +9,7 @@ export const READ_SIZE = 400;
 export const IMPORT_SIZE = 400;
 export const LIVE_REFRESH_MS = 6 * 60 * 60 * 1000;
 export const MFL_RESULTS_BATCH_SIZE = 200;
+export const MFL_ENGINE_BATCH_SIZE = 100;
 export const FINAL_STATUSES = ["ENDED", "FORFEITED"];
 
 export function isResetTime(value) {
@@ -17,6 +18,31 @@ export function isResetTime(value) {
 
 export function kickedOffAfterReset(match, resetAt) {
   return resetAt === null || (Number.isSafeInteger(match.kickoff) && match.kickoff >= resetAt);
+}
+
+export function normalizeEngineVersion(value) {
+  const version = typeof value === "string" ? value.trim() : "";
+  return version && version.length <= 80 ? version : null;
+}
+
+export function engineKey(version) {
+  return "engine:" + (version ?? "");
+}
+
+export function engineLabel(version) {
+  return version ? "Engine " + version : "Unknown engine";
+}
+
+export function orderedEngines(rows, order = "newest") {
+  const versions = [...new Set(rows.map(row => row.engineVersion ?? null))];
+  return versions.sort((first, second) => {
+    if (!first || !second) return Number(!first) - Number(!second);
+    return (order === "oldest" ? 1 : -1) * first.localeCompare(second, "en-GB", { numeric: true });
+  });
+}
+
+export function selectedEngines(rows, selection) {
+  return selection === "latest" ? new Set(orderedEngines(rows).slice(0, 1).map(engineKey)) : selection;
 }
 
 export function hasMatchAnalysis(match) {
@@ -127,7 +153,7 @@ export function normalizeMatchStats(input) {
 }
 
 export function normalizeMatch(input) {
-  return { ...normalizeScore(input), ...normalizeMatchStats(input) };
+  return { ...normalizeScore(input), ...normalizeMatchStats(input), engineVersion: normalizeEngineVersion(input.engineVersion) };
 }
 
 export function matchKey(match) {

@@ -1,5 +1,5 @@
-import { pastClubMatchPage, clubMatchStats } from "../assets/mfl.js";
-import { CLUBS, FINAL_STATUSES, hasMatchAnalysis, isAllowedMflCompetition } from "./matches.js";
+import { pastClubMatchPage, clubMatchStats, matchEngineVersion } from "../assets/mfl.js";
+import { CLUBS, FINAL_STATUSES, hasMatchAnalysis, isAllowedMflCompetition, normalizeEngineVersion } from "./matches.js";
 
 function finalResult(match, trackedClub) {
   if (!isAllowedMflCompetition(match.competition) || !FINAL_STATUSES.includes(match.status) || !match.date
@@ -64,5 +64,9 @@ export async function reportedMflStats(id) {
     homeXg: stats.home.xG, awayXg: stats.away.xG,
     homeOvr: stats.home.overall, awayOvr: stats.away.overall,
   };
-  return { id, stats: hasMatchAnalysis(match) ? match : null };
+  return { id, stats: hasMatchAnalysis(match) ? match : null, engineVersion: normalizeEngineVersion(stats.engineVersion) };
+}
+
+export async function reportedMflEngine(id) {
+  return { id, engineVersion: normalizeEngineVersion(await matchEngineVersion(id)) };
 }

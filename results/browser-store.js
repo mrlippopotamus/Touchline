@@ -1,6 +1,6 @@
 import {
   CLUBS, FINAL_STATUSES, LIVE_REFRESH_MS, hasMatchAnalysis, isAllowedMflCompetition, key, kickedOffAfterReset,
-  legacyMatchKey, matchKey, normalizeMatch, normalizeMatchStats, normalizeScore,
+  legacyMatchKey, matchKey, normalizeEngineVersion, normalizeMatch, normalizeMatchStats, normalizeScore,
 } from "./matches.js";
 
 const databaseName = "touchline-results-v1:" + new URL("../", import.meta.url).pathname;
@@ -185,14 +185,36 @@ export function saveMflStats(reports, resetAt = null) {
   return withDashboard(dashboard => {
     const now = Date.now();
     if ((dashboard.resetAt ?? null) !== resetAt) return { pending: [] };
-    const byId = new Map(reports.map(report => [report.id, report.stats]));
+    const byId = new Map(reports.map(report => [report.id, report]));
     for (const match of dashboard.matches) {
-      if (!needsReport(match) || !byId.has(match.mflId)) continue;
-      const stats = byId.get(match.mflId);
+      const report = byId.get(match.mflId);
+      if (!report) continue;
+      fillEngineVersion(match, report.engineVersion);
+      if (!needsReport(match)) continue;
+      const { stats } = report;
       if (stats) Object.assign(match, normalizeMatchStats(stats), { retryStatsAt: 0 });
       else match.retryStatsAt = now + (now - Date.parse(match.date) <= 2 * 86_400_000 ? 60_000 : 900_000);
     }
     return { pending: pendingReports(dashboard.matches, now) };
+  }, true);
+}
+
+function fillEngineVersion(match, value) {
+  const version = normalizeEngineVersion(value);
+  if (match.engineVersion || !version) return false;
+  match.engineVersion = version;
+  return true;
+}
+
+export function saveEngineVersions(entries, resetAt = null) {
+  return withDashboard(dashboard => {
+    if ((dashboard.resetAt ?? null) !== resetAt) throw new Error("Results were cleared while checking engine versions.");
+    const byId = new Map(entries.map(match => [match.id, match.engineVersion]));
+    let updated = 0;
+    for (const match of dashboard.matches) {
+      if (fillEngineVersion(match, byId.get(match.mflId))) updated++;
+    }
+    return { updated };
   }, true);
 }
 
@@ -221,6 +243,7 @@ export function importMatches(rows, source, resetAt = null) {
       if (linked) {
         const missingStats = !hasMatchAnalysis(linked);
         const restoring = linked.hidden && source === "backup";
+        fillEngineVersion(linked, match.engineVersion);
         if (missingStats) Object.assign(linked, normalizeMatchStats(match), { retryStatsAt: 0 });
         if (restoring) linked.hidden = false;
         if (missingStats || restoring) inserted++;
@@ -230,12 +253,14 @@ export function importMatches(rows, source, resetAt = null) {
         && (!saved.reference || saved.reference === mflId));
       if (earlier) {
         Object.assign(earlier, { mflId, status, hidden: false });
+        fillEngineVersion(earlier, match.engineVersion);
         inserted++;
         continue;
       }
       const duplicate = dashboard.matches.find(saved => saved.importKey === importKey ||
         (legacyKey && saved.importKey === legacyKey && !saved.hidden && sameScore(saved, match)));
       if (duplicate) {
+        fillEngineVersion(duplicate, match.engineVersion);
         if (duplicate.hidden && !duplicate.mflId) {
           duplicate.hidden = false;
           inserted++;
