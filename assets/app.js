@@ -692,6 +692,7 @@ function matchStatTable(match) {
         <td>${format(stats?.home[key])}</td><th scope="row">${label}</th><td>${format(stats?.away[key])}</td>
       </tr>`).join("")}</tbody>
     </table>
+    ${typeof stats?.engineVersion === "string" && stats.engineVersion ? `<p class="club-match-note">Engine ${esc(stats.engineVersion)}</p>` : ""}
     ${entry.status === "loading" ? '<p class="club-match-note" role="status">Loading match stats…</p>' : ""}
     ${stats?.retryable || entry.status === "error" ? `<p class="club-match-note">Some stats could not be loaded.
       <button class="text-button" type="button" data-action="retry" data-key="${entry.key}">Retry stats</button></p>` : ""}

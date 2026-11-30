@@ -381,8 +381,14 @@ export async function clubMatchStats(id) {
   return {
     home: teamStats("home", homeRows, homePossession),
     away: teamStats("away", awayRows, homePossession === null ? null : 100 - homePossession),
+    engineVersion: match?.engine ?? null,
     retryable: [detail, report].some(entry => entry.status === "rejected" && entry.reason?.status !== 404),
   };
+}
+
+export async function matchEngineVersion(id) {
+  const data = await get("/matches/" + id, { withFormations: true });
+  return (data?.match ?? data)?.engine ?? null;
 }
 
 export async function walletProgression(address, interval = "ALL") {
