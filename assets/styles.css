@@ -294,6 +294,7 @@ input::placeholder, textarea::placeholder { color: var(--soft); }
 .club-mark img { width: 88%; height: 88%; object-fit: contain; position: absolute; inset: 6%; }
 .club-card h3 { font-size: 1.03rem; font-weight: 800; letter-spacing: -.02em; line-height: 1.25; overflow-wrap: anywhere; }
 .club-card .club-location { margin-top: 4px; color: var(--muted); font-size: .83rem; }
+.club-staff-role { margin-top: 4px; color: var(--lime-text); font-size: .83rem; font-weight: 650; overflow-wrap: anywhere; }
 .club-stats { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; padding-top: 13px; border-top: 1px solid var(--line); }
 .club-stats span, .club-stats strong { display: block; }
 .club-stats span { font-size: .77rem; color: var(--soft); }

@@ -236,9 +236,19 @@ export async function walletPlayers(wallet) {
 
 export async function walletClubs(wallet) {
   const data = await get("/clubs", { walletAddress: wallet, withLeagueRank: true, withNextMatch: true, withPlayersCount: true, withLastMatches: true });
-  const clubs = list(data, "clubs", "items", "data", "value");
-  const owned = clubs.filter(raw => !raw?.club || raw.title === "MFL_OWNER");
-  return [...new Map(owned.map(toClub).filter(Boolean).map(club => [club.id, club])).values()];
+  const clubs = new Map();
+  for (const raw of list(data, "clubs", "items", "data", "value")) {
+    const team = toClub(raw);
+    const role = raw?.club ? (typeof raw.title === "string" ? raw.title.trim() : "") : "MFL_OWNER";
+    if (!team || !role) continue;
+    const owned = role === "MFL_OWNER";
+    const previous = clubs.get(team.id);
+    const staffRoles = previous?.staffRoles ?? [];
+    if (!owned && !staffRoles.includes(role)) staffRoles.push(role);
+    const details = previous?.owned && !owned ? previous : team;
+    clubs.set(team.id, { ...details, owned: owned || previous?.owned === true, staffRoles });
+  }
+  return [...clubs.values()];
 }
 
 async function playerDetail(id) {

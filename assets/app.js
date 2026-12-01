@@ -302,9 +302,11 @@ function divisionName(team) {
 }
 
 function clubCard(team) {
+  const roles = team.staffRoles.map(role => readable(role.replace(/^MFL_/, "").replace(/([a-z0-9])([A-Z])/g, "$1 $2")));
   return `<article class="club-card" style="--club-accent:${team.accent}">
     <div class="club-identity">${clubMark(team)}<div><h3>${esc(team.name)}</h3>
-      <p class="club-location">${esc(locationName(team) || divisionName(team))}</p></div></div>
+      <p class="club-location">${esc(locationName(team) || divisionName(team))}</p>
+      ${roles.length ? `<p class="club-staff-role">${esc(roles.join(" · "))}</p>` : ""}</div></div>
     <div class="club-stats">
       <div><span>Competition</span><strong>${esc(divisionName(team))}</strong></div>
       <div><span>Players</span><strong class="number">${showNumber(team.count)}</strong></div>
@@ -316,26 +318,37 @@ function clubCard(team) {
   </article>`;
 }
 
+function clubGroup(title, id, clubs, query, controls = "") {
+  const teams = clubs.filter(team => (team.name + " " + locationName(team)).toLowerCase().includes(query));
+  teams.sort((a, b) => (a.division ?? 99) - (b.division ?? 99) || a.name.localeCompare(b.name));
+  const empty = clubs.length
+    ? notice("No matching clubs", "Try another club or city name.", { symbol: "search" })
+    : `<p class="notice">No ${title.toLowerCase()} for this wallet.</p>`;
+  return `<section aria-labelledby="${id}">
+    <div class="section-heading"><h2 id="${id}">${title}</h2>${controls}</div>
+    ${teams.length ? `<div class="club-grid">${teams.map(clubCard).join("")}</div>` : `<div class="panel">${empty}</div>`}
+  </section>`;
+}
+
 function renderClubs() {
   const entry = resource("wallet-clubs:" + wallet.address, () => walletClubs(wallet.address));
-  const hero = pageHero("Clubs", "Browse owned clubs, match results, fixtures and squads.");
+  const hero = pageHero("Clubs", "View the clubs you own and those where you’re on staff.");
   if (entry.status !== "ready") return hero + `<section class="panel section-gap">${entry.status === "loading" ? loading("Loading MFL clubs") : loadError(entry, "Clubs couldn't be loaded")}</section>`;
   const all = entry.value;
-  if (!all.length) return hero + `<section class="panel section-gap">${notice("No owned clubs", "MFL has no clubs registered to this wallet.", { symbol: "shield" })}</section>`;
+  if (!all.length) return hero + `<section class="panel section-gap">${notice("No clubs found", "PlayMFL lists no owned clubs or staff memberships for this wallet.", { symbol: "shield" })}</section>`;
   const state = filterFor("clubs");
-  const teams = all.filter(team => (team.name + " " + locationName(team)).toLowerCase().includes(state.query.trim().toLowerCase()));
-  teams.sort((a, b) => (a.division ?? 99) - (b.division ?? 99) || a.name.localeCompare(b.name));
-  const topDivision = Math.min(...all.filter(team => team.division > 0).map(team => team.division));
-  return hero + `<div class="metric-grid" aria-label="Club summary">
-    ${metric("Clubs owned", showNumber(all.length), "shield")}
-    ${metric("Pro clubs", showNumber(all.filter(team => team.type === "Pro").length), "sports_soccer")}
-    ${metric("Highest division", Number.isFinite(topDivision) ? showNumber(topDivision) : "—", "emoji_events")}
-  </div>
-  <section aria-labelledby="owned-clubs-title">
-    <div class="section-heading"><h2 id="owned-clubs-title">Owned clubs</h2>${searchBox("clubs-search", "clubs", "Search clubs", state.query)}</div>
-    ${teams.length ? `<div class="club-grid">${teams.map(clubCard).join("")}</div>` :
-      `<div class="panel">${notice("No matching clubs", "Try another club or city name.", { symbol: "search" })}</div>`}
-  </section>`;
+  const query = state.query.trim().toLowerCase();
+  const owned = all.filter(team => team.owned);
+  const staff = all.filter(team => !team.owned);
+  const topDivision = Math.min(...owned.filter(team => team.division > 0).map(team => team.division));
+  const metrics = owned.length ? `<div class="metric-grid" aria-label="Owned club summary">
+    ${metric("Clubs owned", showNumber(owned.length), "shield")}
+    ${metric("Owned Pro clubs", showNumber(owned.filter(team => team.type === "Pro").length), "sports_soccer")}
+    ${metric("Highest owned division", Number.isFinite(topDivision) ? showNumber(topDivision) : "—", "emoji_events")}
+  </div>` : "";
+  return hero + metrics +
+    clubGroup("Owned clubs", "owned-clubs-title", owned, query, searchBox("clubs-search", "clubs", "Search all clubs", state.query)) +
+    clubGroup("Staff clubs", "staff-clubs-title", staff, query);
 }
 
 function getGain(changes, field) {
