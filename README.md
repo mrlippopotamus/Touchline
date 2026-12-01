@@ -26,7 +26,7 @@ Connect a Flow wallet or enter a public wallet address to view its players and c
 
 ## Results and formation analysis
 
-The main **Results** page tracks Birkenhead 1907, El Loco de Minas, Gladiatori Di Roma and King of Kings in the supported leagues and cups. It checks for finished matches every six hours while the page is open and visible. Use **Check now** to refresh on demand.
+The main **Results** page tracks your clubs in the leagues and cups. It checks for finished matches every six hours while the page is open and visible. Use **Check now** to refresh on demand.
 
 Use **Counter matrix** to compare formation matchups. Select one or more engine versions to combine those matches in a single matrix, then open a cell to see the matches behind it. **Formation picker** uses historical matchups to compare formations. **Matchups** lists performance for formation pairs, and **Matches** shows individual results and their recorded engine versions.
 
