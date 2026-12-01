@@ -1,19 +1,37 @@
-# Touchline on GitHub Pages
+# Touchline
 
-## Publish from your `Touchline` repository
+Touchline is a companion site for PlayMFL. It brings together wallet players, clubs, player progression, market listings and match analysis.
 
-1. Extract the ZIP. The site files are at the top level of the archive.
-2. Open your `Touchline` repository on GitHub. Select **Add file**, then **Upload files**. Drag in `index.html`, `assets/`, `results/`, `.nojekyll`, and this README. Keep the folder structure intact. If the repository already has a README you want to keep, skip this one.
-3. Commit the upload to `main` or your chosen publishing branch. If GitHub asks you to propose the changes in a new branch, merge the pull request into the publishing branch.
-4. Confirm that `index.html`, `assets/`, and `results/` are visible at the top level of the branch. If `.nojekyll` was hidden during upload, add a file named `.nojekyll` using **Add file → Create new file** and commit it.
-5. Go to **Settings → Pages**. Under **Build and deployment**, set **Source** to **Deploy from a branch**, choose `main` and `/(root)`, then select **Save**.
-6. Once the Pages deployment finishes, select **Visit site** on the Pages settings screen. For a project repository named `Touchline`, the usual address is `https://YOUR-USERNAME.github.io/Touchline/`.
-7. Open **Results** to start the first MFL check. The match list loads ahead of the reports. Use **Check now** to refresh manually.
+Connect a Flow wallet or enter a public wallet address to view its players and clubs. You can also explore with the sample wallet.
 
-You can publish these files directly. GitHub Pages on the Free plan requires a public repository. Pages sites are generally public even when the repository is private. [GitHub Pages publishing guide](https://docs.github.com/en/pages/getting-started-with-github-pages/configuring-a-publishing-source-for-your-github-pages-site)
+## Players and progression
 
-## Match history and backups
+**Players** lists the players in the selected wallet. Open a player to see their attributes, career progression, match stats, current club and agent name where available. **View on PlayMFL** opens their official profile.
 
-The site retrieves public MFL data for Players, Clubs, Progression, and Results. Results checks the four tracked clubs when you open the page and a check is due, then every six hours while the page is visible. Official imports use the approved numbered leagues and cup tiers, starting from 23 September 2026 for a fresh browser.
+**Progression** shows rating gains for the wallet’s players. The **Last 24 hours** section highlights players who gained ratings and shows recorded sources such as matches, training and the Development Center.
 
-The published site stores its match history in your browser. Use **Results → Downloads** to save a JSON match backup and restore it on another device. To bring over match records with complete stats from the original Touchline site, open **Results → Downloads** there and download its match backup. Then choose that JSON file under **Restore from a backup** on the GitHub Pages site.
+## Scouting and prices
+
+**Scouting** searches the public player database in batches of 50. Filter by age, position, overall rating (OVR), individual attributes and progression. Select a column heading to sort the results.
+
+**Prices** looks up a player by PlayMFL ID. It shows the current asking price and earlier asking prices from withdrawn, expired and removed listings, with dates and statuses when available.
+
+## Clubs and match preparation
+
+**Clubs** shows owned clubs and staff clubs for the selected wallet, including the role PlayMFL reports for each staff membership. A club page has tabs for its squad, results, upcoming matches and training.
+
+- **Results** shows previous scores, starting XI OVR for both teams, expected goals (xG) and estimated possession. Possession is estimated from each team’s share of total passes.
+- **Upcoming matches** shows fixtures. Expand **Opponent scouting** to see recent competitive matches, formation usage, standings and the opponent’s latest recorded starting XI. **Head-to-head** shows earlier meetings between the two squads with scores, formations, starting XI OVR, xG and estimated possession where available.
+- **Training** shows active coaches, their tiers and attribute bonuses when PlayMFL provides them. Use the squad progression table to compare rating gains by attribute, period and source.
+
+## Results and formation analysis
+
+The main **Results** page tracks Birkenhead 1907, El Loco de Minas, Gladiatori Di Roma and King of Kings in the supported leagues and cups. It checks for finished matches every six hours while the page is open and visible. Use **Check now** to refresh on demand.
+
+Use **Counter matrix** to compare formation matchups. Select one or more engine versions to combine those matches in a single matrix, then open a cell to see the matches behind it. **Formation picker** uses historical matchups to compare formations. **Matchups** lists performance for formation pairs, and **Matches** shows individual results and their recorded engine versions.
+
+On GitHub Pages, match history is stored in the current browser. **Results → Downloads** lets you back up and restore that history.
+
+**Clear all matches** under **Results → Matches → Match data** removes saved results and starts collecting matches from the reset time.
+
+Touchline uses publicly available PlayMFL records. The detail shown depends on what PlayMFL publishes for each player, club and match. [PlayMFL API guide](https://guide.playmfl.com/developers/api)
