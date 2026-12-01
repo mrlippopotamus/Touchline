@@ -64,7 +64,7 @@ export async function reportedMflStats(id) {
     homeXg: stats.home.xG, awayXg: stats.away.xG,
     homeOvr: stats.home.overall, awayOvr: stats.away.overall,
   };
-  return { id, stats: hasMatchAnalysis(match) ? match : null, engineVersion: normalizeEngineVersion(stats.engineVersion) };
+  return { id, stats: hasMatchAnalysis(match) ? match : null, engineVersion: normalizeEngineVersion(stats.engineVersion), retryable: stats.retryable };
 }
 
 export async function reportedMflEngine(id) {

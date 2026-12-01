@@ -10,7 +10,13 @@ const dialog = document.querySelector("#dialog");
 const toast = document.querySelector("#toast");
 const syncStatus = document.querySelector("#sync-status");
 const syncButton = document.querySelector("#sync-button");
+const engineStatus = document.createElement("span");
+engineStatus.className = "wallet-pill visually-hidden";
+engineStatus.setAttribute("role", "status");
+syncButton.after(engineStatus);
 const checkTime = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+const engineRequestDelay = 1100;
+const engineRetryDelay = 60_000;
 const views = { matrix: matrixView, picker: pickerView, matchups: matchupsView, matches: matchesView };
 const state = {
   club: CLUBS[0].name, metric: "performance", matrixOpponent: "",
@@ -26,9 +32,10 @@ let ready = false;
 let busy = false;
 let syncing = false;
 let engineSyncing = false;
-const checkedEngines = new Set();
+const unavailableEngines = new Set();
 let resultsGeneration = 0;
 let mflCheckTimer;
+let engineRetryTimer;
 let imports = [];
 let importName = "";
 let reviewed = { rows: [], problems: [], duplicates: 0 };
@@ -124,47 +131,85 @@ async function saveOfficialReports(pending, resetAt) {
     for (const id of pending) checked.add(id);
     const reports = await Promise.all(pending.map(reportedMflStats));
     const result = await saveMflStats(reports, resetAt);
+    if (generation !== resultsGeneration) return;
+    for (const report of reports) {
+      if (!report.engineVersion && !report.retryable) unavailableEngines.add(report.id);
+    }
     saved ||= reports.some(report => report.stats || report.engineVersion);
     pending = (result.pending ?? []).filter(id => !checked.has(id));
   }
   if (saved) await loadMatches();
 }
 
+function showEngineStatus(message = "") {
+  engineStatus.classList.toggle("visually-hidden", !message);
+  engineStatus.textContent = message;
+}
+
+function scheduleEngineRetry(resetAt, generation, delay) {
+  window.clearTimeout(engineRetryTimer);
+  engineRetryTimer = window.setTimeout(() => {
+    if (generation !== resultsGeneration || document.hidden) return;
+    if (busy || syncing) scheduleEngineRetry(resetAt, generation, engineRetryDelay);
+    else void backfillEngines(resetAt);
+  }, delay);
+}
+
 async function backfillEngines(resetAt) {
   if (engineSyncing || document.hidden) return;
-  const missing = [...new Set(matches.filter(match => match.mflId && !match.engineVersion && !checkedEngines.has(match.mflId))
+  window.clearTimeout(engineRetryTimer);
+  const missing = [...new Set(matches.filter(match => match.mflId && !match.engineVersion && !unavailableEngines.has(match.mflId))
+    .sort((first, second) => second.date.localeCompare(first.date) || second.id - first.id)
     .map(match => match.mflId))];
-  if (!missing.length) return;
+  if (!missing.length) {
+    showEngineStatus();
+    return;
+  }
   const generation = resultsGeneration;
   const batch = [];
+  let retryDelay = 0;
   engineSyncing = true;
+  showEngineStatus("Checking missing engine versions");
   try {
     for (const [index, id] of missing.entries()) {
       if (generation !== resultsGeneration || document.hidden) break;
+      if (syncing) {
+        retryDelay = Math.max(retryDelay, engineRetryDelay);
+        break;
+      }
       try {
         const match = await reportedMflEngine(id);
         if (generation !== resultsGeneration) return;
         if (match.engineVersion) batch.push(match);
-        else checkedEngines.add(id);
+        else unavailableEngines.add(id);
       } catch (error) {
-        if (error.status !== 404) break;
-        if (generation === resultsGeneration) checkedEngines.add(id);
+        if (generation !== resultsGeneration) return;
+        if (error.status === 429) {
+          retryDelay = Math.max(retryDelay, engineRequestDelay, error.retryAt - Date.now());
+          break;
+        }
+        if (error.status === 404) unavailableEngines.add(id);
+        else retryDelay = Math.max(retryDelay, engineRetryDelay);
       }
       if (batch.length === 10) {
         await saveEngineVersions(batch, resetAt);
         batch.length = 0;
         await loadMatches();
       }
-      if (index < missing.length - 1) await new Promise(resolve => window.setTimeout(resolve, 1100));
+      if (index < missing.length - 1) await new Promise(resolve => window.setTimeout(resolve, engineRequestDelay));
     }
     if (batch.length && generation === resultsGeneration) {
       await saveEngineVersions(batch, resetAt);
       await loadMatches();
     }
   } catch {
-    // The next Results check can retry any versions that were not saved.
+    retryDelay = Math.max(retryDelay, engineRetryDelay);
   } finally {
     engineSyncing = false;
+    if (generation === resultsGeneration) {
+      showEngineStatus(retryDelay ? "Engine version check will retry automatically" : "");
+      if (retryDelay) scheduleEngineRetry(resetAt, generation, retryDelay);
+    }
   }
 }
 
@@ -185,25 +230,31 @@ async function refreshFromMfl(manual = false) {
   syncButton.disabled = true;
   const generation = resultsGeneration;
   let nextCheckAt = Date.now() + LIVE_REFRESH_MS;
+  let resetAt;
   try {
     let result = await beginMflRefresh(manual);
     if (generation !== resultsGeneration) return;
+    resetAt = result.resetAt ?? null;
+    if (manual || result.lease) unavailableEngines.clear();
     if (result.lease) {
       syncStatus.textContent = "Checking MFL for finished matches";
       result = await saveOfficialScores(result);
     }
+    resetAt = result.resetAt ?? null;
     nextCheckAt = Date.now() + (result.nextCheckIn ?? LIVE_REFRESH_MS);
     await loadMatches();
     if (generation !== resultsGeneration) return;
     syncStatus.textContent = result.problem || mflCheckStatus(result);
     if (result.pending?.length) await saveOfficialReports(result.pending, result.resetAt);
-    if (generation === resultsGeneration) void backfillEngines(result.resetAt ?? null);
   } catch {
     if (generation === resultsGeneration) syncStatus.textContent = "The MFL check could not complete. Touchline will retry automatically.";
   } finally {
     syncing = false;
     syncButton.disabled = busy;
-    if (generation === resultsGeneration) scheduleMflCheck(nextCheckAt - Date.now());
+    if (generation === resultsGeneration) {
+      scheduleMflCheck(nextCheckAt - Date.now());
+      if (resetAt !== undefined) void backfillEngines(resetAt);
+    }
   }
 }
 
@@ -312,7 +363,9 @@ async function clearMatches(resetAt) {
   try {
     const result = await clearSavedMatches(resetAt);
     resultsGeneration++;
-    checkedEngines.clear();
+    window.clearTimeout(engineRetryTimer);
+    showEngineStatus();
+    unavailableEngines.clear();
     matches = [];
     state.page = 0;
     state.matchPair = null;
