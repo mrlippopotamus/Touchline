@@ -3,6 +3,7 @@ const ASSETS = "https://d13e14gtps4iwl.cloudfront.net";
 const PLAYER_PAGE_SIZE = 500;
 const CLUB_MATCH_LIMIT = 50;
 const CLUB_HISTORY_PAGE_SIZE = 100;
+const SCOUT_HISTORY_LIMIT = 14;
 const LISTING_PAGE_SIZE = 50;
 const previousListingStatuses = ["CANCELED", "EXPIRED", "MISSING_PLAYER"];
 export const MATCH_PAGE_SIZE = 25;
@@ -336,9 +337,11 @@ export async function clubProgressionHistories(id) {
 }
 
 function clubMatchSide(raw, side) {
-  const club = toClub(raw[side + "Squad"]?.club);
+  const squad = raw[side + "Squad"];
+  const club = toClub(squad?.club);
   return {
     club,
+    squadId: recordId(squad?.id),
     name: raw[side + "TeamName"] || club?.name || (side === "home" ? "Home team" : "Away team"),
     score: number(raw[side + "Score"]),
   };
@@ -352,6 +355,7 @@ function toClubMatch(raw) {
     date: dateValue(raw.startDate),
     status: String(raw.status || ""),
     competition: raw.competition?.name || readable(raw.type),
+    competitionId: recordId(raw.competition?.id),
     home: clubMatchSide(raw, "home"),
     away: clubMatchSide(raw, "away"),
   };
@@ -380,17 +384,104 @@ export async function pastClubMatchPage(squadId, beforeMatchId) {
   return { matches: rows.map(toClubMatch).filter(Boolean), next };
 }
 
+function hasFinalScore(match) {
+  return [match.home.score, match.away.score].every(score => Number.isInteger(score) && score >= 0);
+}
+
+export async function headToHeadMatches(fixture, ownSide) {
+  const opponentSide = ownSide === "home" ? "away" : "home";
+  const squadId = fixture[ownSide].squadId;
+  const squad2Id = fixture[opponentSide].squadId;
+  const params = { squadId, squad2Id, past: true, limit: CLUB_HISTORY_PAGE_SIZE };
+  if (fixture.date) params.beforeDate = fixture.date;
+  const matches = new Map();
+  const cursors = new Set();
+  for (;;) {
+    const rows = list(await get("/matches", params), "matches", "data", "value");
+    for (const raw of rows) {
+      const match = toClubMatch(raw);
+      if (!match?.date || match.id === fixture.id || (fixture.date && match.date >= fixture.date)
+        || !["ENDED", "FORFEITED"].includes(match.status) || !hasFinalScore(match)) continue;
+      if (match.home.squadId === squadId && match.away.squadId === squad2Id) {
+        matches.set(match.id, { ...match, side: "home" });
+      } else if (match.away.squadId === squadId && match.home.squadId === squad2Id) {
+        matches.set(match.id, { ...match, side: "away" });
+      }
+    }
+    if (rows.length < CLUB_HISTORY_PAGE_SIZE) break;
+    const cursor = recordId(rows.at(-1)?.id);
+    if (!cursor || cursors.has(cursor)) throw new Error("PlayMFL stopped advancing through earlier matches. Try again.");
+    cursors.add(cursor);
+    params.beforeMatchId = cursor;
+  }
+  return [...matches.values()].sort((a, b) => b.date - a.date);
+}
+
+export async function opponentRecentMatches(squadId) {
+  const data = await get("/matches", { squadId, past: true, onlyCompetitions: true, limit: SCOUT_HISTORY_LIMIT });
+  const matches = new Map();
+  for (const raw of list(data, "matches", "data", "value")) {
+    const match = toClubMatch(raw);
+    if (!match?.date || match.status !== "ENDED" || raw.type === "FRIENDLY" || !hasFinalScore(match)) continue;
+    if (match.home.squadId === squadId) matches.set(match.id, { ...match, side: "home" });
+    else if (match.away.squadId === squadId) matches.set(match.id, { ...match, side: "away" });
+  }
+  return [...matches.values()].sort((a, b) => b.date - a.date);
+}
+
+export async function opponentStandings(id) {
+  const data = await get("/clubs/" + id + "/standings");
+  return list(data, "competitions", "standings", "data").flatMap(table => {
+    const rows = table?.standings;
+    if (!Array.isArray(rows)) return [];
+    const index = rows.findIndex(row => recordId(row?.club?.id) === id);
+    if (index === -1) return [];
+    return [{
+      id: recordId(table.id), type: table.subType, name: table.name || table.root?.name || "Standings",
+      rank: index + 1, teams: rows.length, points: number(rows[index].points),
+    }];
+  });
+}
+
+export async function formationPositions() {
+  const url = "https://guide.playmfl.com/developers/resources/formations.json";
+  const response = await fetch(url, { credentials: "omit", signal: AbortSignal.timeout(12000) });
+  if (!response.ok) throw new Error("MFL formation positions are unavailable.");
+  return response.json();
+}
+
+function kickoffOverall(players, id) {
+  // The second entry of each match snapshot is OVR at kickoff. Formation metadata can reflect later upgrades.
+  const snapshot = players?.[id];
+  const ovr = Array.isArray(snapshot) ? number(snapshot[1]) : null;
+  return ovr !== null && ovr > 0 && ovr <= 99 ? ovr : null;
+}
+
 function startingOverall(formation, players) {
   const positions = Array.isArray(formation?.positions) ? formation.positions : [];
   const starters = new Map();
   for (const slot of positions) {
     if (!Number.isInteger(slot?.index) || slot.index < 0 || slot.index >= 11) continue;
-    // The second entry of each match snapshot is OVR at kickoff. Formation metadata can reflect later upgrades.
-    const snapshot = players?.[recordId(slot.player?.id)];
-    const ovr = Array.isArray(snapshot) ? number(snapshot[1]) : null;
-    if (ovr !== null && ovr > 0 && ovr <= 99) starters.set(slot.index, ovr);
+    const ovr = kickoffOverall(players, recordId(slot.player?.id));
+    if (ovr !== null) starters.set(slot.index, ovr);
   }
   return starters.size === 11 ? [...starters.values()].reduce((total, ovr) => total + ovr, 0) : null;
+}
+
+function startingLineup(formation, players, rows) {
+  if (!Array.isArray(formation?.positions)) return [];
+  const roles = new Map((Array.isArray(rows) ? rows : []).map(row => [recordId(row?.playerId), row?.position]));
+  const starters = new Map();
+  for (const slot of formation.positions) {
+    const id = recordId(slot?.player?.id);
+    if (!id || !Number.isInteger(slot.index) || slot.index < 0 || slot.index >= 11) continue;
+    const { firstName, lastName } = slot.player.metadata ?? {};
+    starters.set(slot.index, {
+      index: slot.index, id, name: [firstName, lastName].filter(Boolean).join(" ") || "Player " + id,
+      overall: kickoffOverall(players, id), position: roles.get(id) || "",
+    });
+  }
+  return [...starters.values()].sort((a, b) => a.index - b.index);
 }
 
 function reportTotal(rows, field) {
@@ -399,7 +490,7 @@ function reportTotal(rows, field) {
   return values.includes(null) ? null : values.reduce((total, value) => total + value, 0);
 }
 
-export async function clubMatchStats(id) {
+export async function clubMatchStats(id, includeLineups = false) {
   const path = "/matches/" + id;
   const [detail, report] = await Promise.allSettled([get(path, { withFormations: true }), get(path + "/report")]);
   const match = detail.value?.match ?? detail.value;
@@ -410,20 +501,56 @@ export async function clubMatchStats(id) {
   const totalPasses = (homePasses ?? 0) + (awayPasses ?? 0);
   const homePossession = homePasses !== null && awayPasses !== null && totalPasses > 0
     ? Math.round(homePasses * 100 / totalPasses) : null;
-  const teamStats = (side, rows, possession) => ({
-    overall: startingOverall(match?.[side + "Formation"], match?.players),
-    formation: match?.[side + "Formation"]?.type ?? "",
-    xG: reportTotal(rows, "xG"),
-    shots: reportTotal(rows, "shots"),
-    shotsOnTarget: reportTotal(rows, "shotsOnTarget"),
-    possession,
-  });
+  const teamStats = (side, rows, possession) => {
+    const formation = match?.[side + "Formation"];
+    return {
+      overall: startingOverall(formation, match?.players),
+      formation: typeof formation?.type === "string" ? formation.type : "",
+      xG: reportTotal(rows, "xG"),
+      shots: reportTotal(rows, "shots"),
+      shotsOnTarget: reportTotal(rows, "shotsOnTarget"),
+      possession,
+      ...(includeLineups ? { lineup: startingLineup(formation, match?.players, rows) } : {}),
+    };
+  };
   return {
     home: teamStats("home", homeRows, homePossession),
     away: teamStats("away", awayRows, homePossession === null ? null : 100 - homePossession),
     engineVersion: match?.engine ?? null,
     retryable: [detail, report].some(entry => entry.status === "rejected" && entry.reason?.status !== 404),
   };
+}
+
+export function hasScoutMatchStats(team, rival) {
+  return Boolean(team?.formation && rival?.formation)
+    && [team.overall, team.xG, rival.xG, team.possession].every(Number.isFinite);
+}
+
+let scoutReportQueue = Promise.resolve();
+const scoutMatchCache = new Map();
+
+async function scoutMatchReport(id) {
+  const saved = scoutMatchCache.get(id);
+  if (saved) return saved;
+  const report = await clubMatchStats(id, true);
+  if (hasScoutMatchStats(report.home, report.away) && hasScoutMatchStats(report.away, report.home)) {
+    scoutMatchCache.set(id, report);
+  }
+  return report;
+}
+
+export function opponentMatchReports(matches) {
+  const task = scoutReportQueue.then(async () => {
+    const reports = new Map();
+    for (let index = 0; index < matches.length; index += 2) {
+      const batch = matches.slice(index, index + 2);
+      const results = await Promise.all(batch.map(match => scoutMatchReport(match.id)));
+      batch.forEach((match, offset) => reports.set(match.id, results[offset]));
+    }
+    return reports;
+  });
+  scoutReportQueue = task.catch(() => {});
+  return task;
 }
 
 export async function matchEngineVersion(id) {

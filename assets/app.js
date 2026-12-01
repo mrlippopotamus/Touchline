@@ -1,7 +1,9 @@
 import {
   ATTRIBUTES, MATCH_PAGE_SIZE, POSITIONS, SAMPLE_WALLET, SCOUTING_PAGE_SIZE, SCOUTING_RANGES, club, clubPlayers,
   clubMatches, clubMatchStats, clubPlayerGains, clubProgressionHistories, clubTrainingCoaches,
-  experienceHistory, matchPage, normaliseAddress, number, player, playerListing, previousListingPage, readable,
+  experienceHistory, formationPositions, hasScoutMatchStats, headToHeadMatches, matchPage, normaliseAddress, number,
+  opponentMatchReports, opponentRecentMatches,
+  opponentStandings, player, playerListing, previousListingPage, readable,
   recentProgressionSources, scoutingBatch, walletClubs, walletPlayers, walletProgression,
 } from "./mfl.js";
 import { connectWallet, disconnectWallet, watchWallet } from "./wallet.js";
@@ -15,6 +17,7 @@ const storageKey = "touchline-active-wallet-v1";
 const pageSize = 18;
 const clubMatchPageSize = 5;
 const clubMatchRefreshMs = 5 * 60 * 1000;
+const scoutMatchCount = 5;
 const recentProgressionRefreshMs = 5 * 60 * 1000;
 const clubTrainingRefreshMs = 5 * 60 * 1000;
 const listingRefreshMs = 60 * 1000;
@@ -712,20 +715,221 @@ function matchStatTable(match) {
   </div>`;
 }
 
-function clubMatchCard(match, clubId, upcoming) {
+function fixtureClubSide(match, clubId, squadIds) {
+  const own = side => side.club?.id === clubId || squadIds.includes(side.squadId);
+  const home = own(match.home);
+  const away = own(match.away);
+  if (home === away) return "";
+  return home ? "home" : "away";
+}
+
+function formationLabel(code) {
+  if (!code) return "—";
+  const [shape, variant] = code.split("_");
+  return variant ? shape + " (" + readable(variant) + ")" : shape;
+}
+
+function scoutRows(matches, reports) {
+  return matches.map(match => {
+    const other = match.side === "home" ? "away" : "home";
+    const goalsFor = match[match.side].score;
+    const goalsAgainst = match[other].score;
+    const outcome = goalsFor > goalsAgainst ? "Win" : goalsFor < goalsAgainst ? "Loss" : "Draw";
+    const report = reports?.get(match.id);
+    return {
+      date: match.date, opponent: match[other].name, home: match.side === "home", goalsFor, goalsAgainst, outcome,
+      competition: match.competition, status: match.status,
+      team: report?.[match.side], rival: report?.[other],
+    };
+  });
+}
+
+function scoutResult(outcome) {
+  return `<span class="match-outcome" data-outcome="${outcome.toLowerCase()}" aria-label="${outcome}">${outcome[0]}</span>`;
+}
+
+function scoutXg(value) {
+  return value == null ? "—" : xgFormat.format(value);
+}
+
+function scoutReports(matches) {
+  const played = matches.filter(match => match.status === "ENDED");
+  if (!played.length) return null;
+  const key = "scout-reports:" + played.map(match => match.id).join(",");
+  return resource(key, () => opponentMatchReports(played), clubMatchRefreshMs);
+}
+
+function scoutReportStatus(rows, reports) {
+  if (!reports) return "";
+  if (reports.status === "loading") return '<p class="scout-status" role="status">Loading match stats…</p>';
+  if (reports.status === "error" || rows.some(row => row.status === "ENDED" && !hasScoutMatchStats(row.team, row.rival))) {
+    return `<p class="scout-status">Some match stats are unavailable.
+      <button class="text-button" type="button" data-action="retry" data-key="${reports.key}">Retry match stats</button></p>`;
+  }
+  return "";
+}
+
+function headToHeadPanel(fixture, ownSide) {
+  const heading = "<h4>Head-to-head</h4>";
+  let body;
+  if (!fixture.home.squadId || !fixture.away.squadId) {
+    body = '<p class="scout-status">PlayMFL hasn’t confirmed both squads for this fixture.</p>';
+  } else {
+    const key = "scout-meetings:" + fixture.id + ":" + ownSide + ":" + (fixture.date ?? "");
+    const entry = resource(key, () => headToHeadMatches(fixture, ownSide), clubMatchRefreshMs);
+    if (entry.status === "loading") body = loading("Loading head-to-head matches", 1);
+    else if (entry.status === "error") body = loadError(entry, "Previous meetings couldn't be loaded");
+    else if (!entry.value.length) body = '<p class="scout-status">PlayMFL shows no previous meetings between these squads.</p>';
+    else {
+      const state = filterFor(key);
+      const page = Math.min(state.page, Math.ceil(entry.value.length / scoutMatchCount) - 1);
+      state.page = page;
+      const start = page * scoutMatchCount;
+      const reports = scoutReports(entry.value.slice(start, start + scoutMatchCount));
+      const rows = scoutRows(entry.value, reports?.value);
+      const visible = rows.slice(start, start + scoutMatchCount);
+      const wins = rows.filter(row => row.outcome === "Win").length;
+      const draws = rows.filter(row => row.outcome === "Draw").length;
+      const losses = rows.length - wins - draws;
+      body = `<p class="heading-meta">${esc(fixture[ownSide].name)} · ${wins} W · ${draws} D · ${losses} L</p>
+        ${scoutMatchTable(visible, "head-to-head-matches", "Previous meetings")}
+        ${scoutReportStatus(visible, reports)}
+        ${pagination(rows.length, page, key, scoutMatchCount)}`;
+    }
+  }
+  return `<section class="scout-section scout-meetings" aria-label="Head-to-head">${heading}${body}</section>`;
+}
+
+function scoutMatchTable(rows, id, label) {
+  return `<div class="table-scroll" id="${id}" role="region" tabindex="0" aria-label="${label}">
+      <table class="data-table scout-match-table"><thead><tr>
+        <th scope="col">Opponent</th><th scope="col">Result</th><th scope="col">Formation</th>
+        <th scope="col" class="stat-col">XI OVR</th><th scope="col" class="stat-col">xG for / against</th>
+        <th scope="col" class="stat-col" title="Share of total passes">Poss. (est.)</th>
+      </tr></thead><tbody>${rows.map(row => `<tr>
+        <th scope="row">${esc(row.opponent)}<small>${formatDate(row.date)} · ${row.home ? "Home" : "Away"}
+          ${row.competition ? " · " + esc(row.competition) : ""}</small></th>
+        <td>${scoutResult(row.outcome)} <strong class="number">${row.goalsFor}–${row.goalsAgainst}</strong>${row.status === "FORFEITED" ? "<small>Forfeit</small>" : ""}</td>
+        <td>${esc(formationLabel(row.team?.formation))}${row.rival?.formation ? `<small>vs ${esc(formationLabel(row.rival.formation))}</small>` : ""}</td>
+        <td class="stat-col">${showNumber(row.team?.overall)}</td>
+        <td class="stat-col">${scoutXg(row.team?.xG)} / ${scoutXg(row.rival?.xG)}</td>
+        <td class="stat-col">${row.team?.possession == null ? "—" : percentFormat.format(row.team.possession / 100)}</td>
+      </tr>`).join("")}</tbody></table>
+    </div>`;
+}
+
+function scoutFormationUsage(rows) {
+  const groups = new Map();
+  for (const row of rows) {
+    const formation = row.team?.formation;
+    if (!formation) continue;
+    if (!groups.has(formation)) groups.set(formation, { Win: 0, Draw: 0, Loss: 0, count: 0 });
+    const group = groups.get(formation);
+    group[row.outcome]++;
+    group.count++;
+  }
+  if (!groups.size) return "";
+  const ranked = [...groups].sort(([, a], [, b]) => b.count - a.count);
+  const observed = ranked.reduce((total, [, group]) => total + group.count, 0);
+  return `<section class="scout-section"><h4>Formation usage</h4>
+    <p class="heading-meta">${observed} of ${rows.length} matches with a recorded formation</p>
+    <ul class="scout-formation-list">${ranked.map(([formation, group]) => `<li>
+      <strong>${esc(formationLabel(formation))}</strong><span>${group.count} ${group.count === 1 ? "match" : "matches"}</span>
+      <span class="number" aria-label="${group.Win} wins, ${group.Draw} draws, ${group.Loss} losses">${group.Win}–${group.Draw}–${group.Loss} W–D–L</span>
+    </li>`).join("")}</ul></section>`;
+}
+
+function scoutStartingXI(rows) {
+  const played = rows.filter(row => row.team?.lineup?.length);
+  const latest = played[0];
+  if (!latest) return "";
+  const { lineup, formation } = latest.team;
+  const starts = new Map();
+  for (const row of played) {
+    for (const id of new Set(row.team.lineup.map(person => person.id))) starts.set(id, (starts.get(id) ?? 0) + 1);
+  }
+  const positions = formation ? resource("formation-positions", formationPositions).value?.[formation] : null;
+  const slots = new Map(Array.isArray(positions) ? positions.filter(position => position && Number.isInteger(position.index))
+    .map(position => [position.index, position]) : []);
+  const dots = lineup.map(person => {
+    const slot = slots.get(person.index);
+    if (!slot || ![slot.x, slot.y].every(value => Number.isFinite(value) && value >= 0 && value <= 1)) return "";
+    return `<span title="${esc(person.name)}" style="--pitch-x:${10 + slot.x * 80}%;--pitch-y:${7 + slot.y * 86}%">${person.index + 1}</span>`;
+  }).join("");
+  return `<section class="scout-section"><h4>${lineup.length === 11 ? "Last starting XI" : "Last recorded starters"}</h4>
+    <p class="heading-meta">${esc(formationLabel(formation))} · vs ${esc(latest.opponent)} · ${formatDate(latest.date)}</p>
+    <div class="scout-lineup">
+      ${dots ? `<figure class="scout-pitch"><div aria-hidden="true">${dots}</div><figcaption>Kickoff positions</figcaption></figure>` : ""}
+      <div class="table-scroll" role="region" tabindex="0" aria-label="Opponent starting lineup">
+        <table class="data-table"><thead><tr><th scope="col">Player</th><th scope="col">Role</th>
+          <th scope="col" class="stat-col">Kickoff OVR</th><th scope="col" class="stat-col" title="Recorded starts in the matches shown">Starts</th></tr></thead>
+        <tbody>${lineup.map(person => `<tr><th scope="row"><span class="scout-slot">${person.index + 1}</span>
+          <a class="inline-link" href="#/players/${person.id}">${esc(person.name)}</a></th>
+          <td>${esc(slots.get(person.index)?.position || person.position || "—")}</td>
+          <td class="stat-col">${showNumber(person.overall)}</td><td class="stat-col">${starts.get(person.id)}</td></tr>`).join("")}</tbody></table>
+      </div>
+    </div></section>`;
+}
+
+function scoutSummary(rows, standing) {
+  const rated = rows.filter(row => Number.isFinite(row.team?.xG) && Number.isFinite(row.rival?.xG));
+  const average = side => rated.length ? rated.reduce((total, row) => total + row[side].xG, 0) / rated.length : null;
+  return `<div class="scout-summary">
+    <div><span>Recent form</span><div class="scout-form">${rows.map(row => scoutResult(row.outcome)).join("") || "—"}</div></div>
+    <div><span>Average xG for / against</span><strong class="number">${scoutXg(average("team"))} / ${scoutXg(average("rival"))}</strong>
+      ${rated.length && rated.length < rows.length ? `<span>${rated.length} of ${rows.length} matches</span>` : ""}</div>
+    ${standing ? `<div><span>${esc(standing.name)}</span><strong class="number">${standing.rank} of ${standing.teams}${standing.points === null ? "" : " · " + standing.points + " pts"}</strong></div>` : ""}
+  </div>`;
+}
+
+function fixtureScouting(match, opponent, ownSide) {
+  if (!opponent?.squadId) return notice("Opponent scouting unavailable", "MFL has yet to confirm the opponent squad.");
+  const historyKey = "scout-history:" + opponent.squadId;
+  const history = resource(historyKey, () => opponentRecentMatches(opponent.squadId), clubMatchRefreshMs);
+  const opponentId = opponent.club?.id;
+  const standings = opponentId ? resource("scout-standings:" + opponentId, () => opponentStandings(opponentId), clubMatchRefreshMs) : null;
+  const standing = standings?.value?.find(table => table.id === match.competitionId) ?? standings?.value?.find(table => table.type === "LEAGUE");
+  const standingsError = standings?.status === "error" ? `<p class="scout-status">Standings are unavailable.
+    <button class="text-button" type="button" data-action="retry" data-key="${standings.key}">Retry standings</button></p>` : "";
+  const heading = `<h3>${esc(opponent.name)}</h3>`;
+  const meetings = headToHeadPanel(match, ownSide);
+  if (history.status === "loading") return heading + meetings + loading("Loading opponent history", 2);
+  if (history.status === "error") return heading + meetings + loadError(history, "Opponent history couldn't be loaded");
+  const recent = history.value.filter(previous => previous.id !== match.id && (!match.date || previous.date < match.date)).slice(0, scoutMatchCount);
+  if (!recent.length) return heading + scoutSummary([], standing) + standingsError + meetings +
+    notice("No recent competitive matches", "MFL has no completed competitive matches for this squad before kickoff.");
+  const reports = scoutReports(recent);
+  const rows = scoutRows(recent, reports?.value);
+  return heading + scoutSummary(rows, standing) + standingsError + meetings +
+    `<section class="scout-section"><h4>Recent competitive matches</h4>
+      ${scoutMatchTable(rows, "opponent-recent-matches", "Opponent recent matches")}
+      ${scoutReportStatus(rows, reports)}</section>` +
+    scoutFormationUsage(rows) + scoutStartingXI(rows);
+}
+
+function clubMatchCard(match, clubId, upcoming, squadIds, expanded) {
   const live = match.status === "LIVE";
   const label = upcoming ? (live ? "Live" : "Scheduled") : matchOutcome(match, clubId);
   const date = match.date ? `<time datetime="${new Date(match.date).toISOString()}">${kickoffDate.format(match.date)}</time>` : "Date to be confirmed";
   const middle = upcoming && !live
     ? `<span class="club-kickoff">${match.date ? kickoffTime.format(match.date) : "TBC"}</span>`
     : `<strong class="club-match-score">${matchScore(match)}</strong>`;
+  const ownSide = upcoming ? fixtureClubSide(match, clubId, squadIds) : "";
+  const opponent = ownSide ? match[ownSide === "home" ? "away" : "home"] : null;
+  const scout = upcoming ? `<div class="fixture-scout">
+    <button class="scout-toggle" type="button" id="scout-toggle-${match.id}" data-action="scout-fixture" data-id="${match.id}" data-club="${clubId}"
+      aria-expanded="${expanded}" aria-controls="scout-panel-${match.id}">
+      <span>Opponent scouting${opponent?.club ? ` <span class="scout-opponent-name">· ${esc(opponent.name)}</span>` : ""}</span>${icon("expand_more")}
+    </button>
+    <div class="scout-content" id="scout-panel-${match.id}"${expanded ? "" : " hidden"}>${expanded ? fixtureScouting(match, opponent, ownSide) : ""}</div>
+  </div>` : "";
   return `<li class="club-match-card${upcoming ? " is-fixture" : ""}">
     <div class="club-match-meta">
       <div>${date}${match.competition ? `<span>${esc(match.competition)}</span>` : ""}</div>
       ${label ? `<span class="match-outcome" data-outcome="${esc(label.toLowerCase())}">${esc(label)}</span>` : ""}
     </div>
     <div class="club-match-scoreline">${matchSide(match.home, "Home")}${middle}${matchSide(match.away, "Away")}</div>
-    ${upcoming ? "" : matchStatTable(match)}
+    ${upcoming ? scout : matchStatTable(match)}
   </li>`;
 }
 
@@ -755,7 +959,8 @@ function clubMatchPanel(id, view, detail) {
       const page = Math.min(state.page, Math.ceil(entry.value.length / clubMatchPageSize) - 1);
       state.page = page;
       const visible = entry.value.slice(page * clubMatchPageSize, (page + 1) * clubMatchPageSize);
-      body = `<ol class="club-match-list" tabindex="-1">${visible.map(match => clubMatchCard(match, id, upcoming)).join("")}</ol>
+      body = `<ol class="club-match-list" tabindex="-1">${visible.map(match =>
+        clubMatchCard(match, id, upcoming, detail.value.squadIds, state.scoutingMatch === match.id)).join("")}</ol>
         ${pagination(entry.value.length, page, scope, clubMatchPageSize)}`;
     }
   }
@@ -1395,11 +1600,21 @@ document.addEventListener("click", event => {
       if (scroller) scroller.scrollLeft = scrollLeft;
       break;
     }
+    case "scout-fixture": {
+      const state = filterFor("club-schedule:" + button.dataset.club);
+      state.scoutingMatch = state.scoutingMatch === button.dataset.id ? "" : button.dataset.id;
+      render(true);
+      break;
+    }
     case "page": {
       const scope = button.dataset.scope;
       const state = filterFor(scope);
       state.page = Math.max(0, state.page + Number(button.dataset.step));
       render();
+      if (scope.startsWith("scout-meetings:")) {
+        document.getElementById("head-to-head-matches")?.focus({ preventScroll: true });
+        break;
+      }
       const matches = main.querySelector(".club-match-list");
       if (matches) {
         matches.focus({ preventScroll: true });
