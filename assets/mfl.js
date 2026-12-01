@@ -137,9 +137,13 @@ function dateValue(value) {
 
 let retryAt = 0;
 
+function rateLimitError() {
+  return Object.assign(new Error("MFL is limiting requests. Try again shortly."), { status: 429, retryAt });
+}
+
 async function get(path, params, signal) {
   if (signal?.aborted) throw signal.reason;
-  if (Date.now() < retryAt) throw new Error("MFL is limiting requests. Try again shortly.");
+  if (Date.now() < retryAt) throw rateLimitError();
   const query = params ? "?" + new URLSearchParams(params) : "";
   let response;
   try {
@@ -156,7 +160,7 @@ async function get(path, params, signal) {
   if (response.status === 429) {
     const wait = Number(response.headers.get("Retry-After")) || 30;
     retryAt = Date.now() + 1000 * Math.max(1, wait);
-    throw new Error("MFL is limiting requests. Try again shortly.");
+    throw rateLimitError();
   }
   if (!response.ok) {
     const message = response.status === 404 ? "MFL could not find this record." : "MFL returned HTTP " + response.status + ". Try again.";
