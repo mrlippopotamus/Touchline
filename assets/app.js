@@ -74,6 +74,7 @@ function chooseWallet(address, mode) {
 
 function getRoute() {
   const [section, id, view, ...extra] = window.location.hash.replace(/^#\/?/, "").split("/");
+  if (!section || section === "home") return { section: "home" };
   if (section === "prices") return { section, id: !view && !extra.length ? listingPlayerId(id) : "" };
   if (id && /^\d+$/.test(id) && !extra.length) {
     if (section === "players" && !view) return { section, id };
@@ -140,16 +141,67 @@ function showGain(value) {
   return `<span class="${value > 0 ? "delta" : value < 0 ? "negative" : ""}">${value > 0 ? "+" : ""}${showNumber(value)}</span>`;
 }
 
-function walletStrip() {
+function walletPill() {
   const label = wallet.mode === "sample" ? "Sample wallet" : wallet.address === connectedAddress ? "Connected wallet" : "Wallet address";
+  return `<span class="wallet-pill">${icon("account_balance_wallet")}${label}<span class="wallet-id" title="${esc(wallet.address)}">${shortAddress(wallet.address)}</span></span>`;
+}
+
+function walletStrip() {
   return `<div class="wallet-strip">
-    <span class="wallet-pill">${icon("account_balance_wallet")}${label}<span class="wallet-id" title="${esc(wallet.address)}">${shortAddress(wallet.address)}</span></span>
+    ${walletPill()}
     <button class="text-button hero-link" type="button" data-action="wallet">Change wallet</button>
   </div>`;
 }
 
 function pageHero(title, description, showWallet = true) {
   return `<section class="hero"><div class="hero-content"><h1>${title}</h1><p>${description}</p>${showWallet ? walletStrip() : ""}</div></section>`;
+}
+
+function homeToolLink(title, description, href, mark) {
+  return `<a class="home-tool-link" href="${href}">
+    <span class="home-tool-mark" aria-hidden="true">${mark}</span>
+    <span class="home-tool-copy"><strong>${title}</strong><span>${description}</span></span>
+    ${icon("chevron_right")}
+  </a>`;
+}
+
+function renderHome() {
+  const actions = wallet.mode === "sample"
+    ? `<button id="home-wallet-button" class="button primary" type="button" data-action="wallet">Choose a wallet</button>
+       <a class="button" href="#/players">Browse sample players</a>`
+    : `<a class="button primary" href="#/players">View wallet players</a>
+       <a class="button" href="#/clubs">View wallet clubs</a>`;
+  return `<section class="hero home-hero" aria-labelledby="home-title">
+    <div class="hero-content">
+      <h1 id="home-title">Your PlayMFL dashboard</h1>
+      <p>Explore your wallet’s players and clubs, scout upcoming opponents and compare match results.</p>
+      <div class="home-actions">${actions}</div>
+    </div>
+  </section>
+  <section class="home-section" aria-labelledby="home-wallet-title">
+    <div class="home-section-heading">
+      <h2 id="home-wallet-title">Wallet tools</h2>
+      ${walletPill()}
+    </div>
+    <div class="home-wallet-grid">
+      ${homeToolLink("Players", "Ratings, career history and match stats.", "#/players", icon("groups"))}
+      ${homeToolLink("Clubs", "Owned and staff clubs, fixtures and opponent scouting.", "#/clubs", icon("shield"))}
+      ${homeToolLink("Progression", "Rating gains from matches, training and more.", "#/progression", icon("show_chart"))}
+    </div>
+  </section>
+  <section class="home-section" aria-labelledby="home-explore-title">
+    <div class="home-section-heading"><h2 id="home-explore-title">Explore PlayMFL</h2></div>
+    <div class="home-explore-grid">
+      <div class="home-explore-links">
+        ${homeToolLink("Scouting", "Find players by position, ratings and progression.", "#/scouting", icon("search"))}
+        ${homeToolLink("Results", "Review matches and compare formations by engine version.", "./results/#matches", icon("sports_soccer"))}
+      </div>
+      <section class="home-prices" aria-label="Listing price lookup">
+        ${homeToolLink("Prices", "Current asking price and previous listings.", "#/prices", "$")}
+        ${priceLookupForm("", "Check prices")}
+      </section>
+    </div>
+  </section>`;
 }
 
 function metric(label, value, symbol, detail = "") {
@@ -1283,19 +1335,21 @@ function previousPricesPanel(profile, entry, currentId) {
   return `<section class="panel section-gap" aria-labelledby="previous-prices-heading">${heading}${body}</section>`;
 }
 
+function priceLookupForm(id, label = "Search") {
+  return `<form class="price-lookup" id="price-lookup" novalidate>
+    <label for="price-player-id">Player ID</label>
+    <div class="wallet-form-row">
+      <input id="price-player-id" name="playerId" type="text" inputmode="numeric" autocomplete="off" spellcheck="false"
+        placeholder="e.g. 270779" value="${esc(priceLookup.draft ?? id)}" aria-describedby="price-lookup-error"${priceLookup.error ? ' aria-invalid="true"' : ""}>
+      <button class="button primary" type="submit">${label}</button>
+    </div>
+    <p class="form-error" id="price-lookup-error" role="alert"${priceLookup.error ? "" : " hidden"}>${esc(priceLookup.error)}</p>
+  </form>`;
+}
+
 function renderListingPrices(id) {
   const search = pageHero("Listing prices", "Search a player ID to see their current and previous asking prices on PlayMFL.", false) +
-    `<section class="panel section-gap" aria-label="Player ID lookup">
-      <form class="price-lookup" id="price-lookup" novalidate>
-        <label for="price-player-id">Player ID</label>
-        <div class="wallet-form-row">
-          <input id="price-player-id" name="playerId" type="text" inputmode="numeric" autocomplete="off" spellcheck="false"
-            placeholder="e.g. 270779" value="${esc(priceLookup.draft ?? id)}" aria-describedby="price-lookup-error"${priceLookup.error ? ' aria-invalid="true"' : ""}>
-          <button class="button primary" type="submit">Search</button>
-        </div>
-        <p class="form-error" id="price-lookup-error" role="alert"${priceLookup.error ? "" : " hidden"}>${esc(priceLookup.error)}</p>
-      </form>
-    </section>`;
+    `<section class="panel section-gap" aria-label="Player ID lookup">${priceLookupForm(id)}</section>`;
   if (!id) return search;
   const detail = resource("listing-player:" + id, () => playerListing(id), listingRefreshMs);
   if (detail.status !== "ready") {
@@ -1407,7 +1461,8 @@ function render(preserveFocus = false) {
     else link.removeAttribute("aria-current");
   }
   let view;
-  if (page.section === "clubs") view = page.id ? renderClub(page.id, page.view) : renderClubs();
+  if (page.section === "home") view = renderHome();
+  else if (page.section === "clubs") view = page.id ? renderClub(page.id, page.view) : renderClubs();
   else if (page.section === "progression") view = renderProgression();
   else if (page.section === "scouting") view = renderScouting();
   else if (page.section === "prices") view = renderListingPrices(page.id);
@@ -1737,7 +1792,6 @@ document.addEventListener("touchline-themechange", () => {
   if (canvas) drawChart(canvas, JSON.parse(canvas.dataset.points));
 });
 
-if (!location.hash) history.replaceState(null, "", "#/players");
 render();
 if (wallet.mode === "connected") observeWallet();
 const pageUrl = new URL(location.href);
