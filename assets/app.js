@@ -824,10 +824,12 @@ function scoutReports(matches) {
   return resource(key, () => opponentMatchReports(played), clubMatchRefreshMs);
 }
 
-function scoutReportStatus(rows, reports) {
+function scoutReportStatus(rows, reports, { includeOpponentOvr = false } = {}) {
   if (!reports) return "";
   if (reports.status === "loading") return '<p class="scout-status" role="status">Loading match stats…</p>';
-  if (reports.status === "error" || rows.some(row => row.status === "ENDED" && !hasScoutMatchStats(row.team, row.rival))) {
+  const incomplete = rows.some(row => row.status === "ENDED"
+    && (!hasScoutMatchStats(row.team, row.rival) || (includeOpponentOvr && !Number.isFinite(row.rival?.overall))));
+  if (reports.status === "error" || incomplete) {
     return `<p class="scout-status">Some match stats are unavailable.
       <button class="text-button" type="button" data-action="retry" data-key="${reports.key}">Retry match stats</button></p>`;
   }
@@ -856,20 +858,23 @@ function headToHeadPanel(fixture, ownSide) {
       const wins = rows.filter(row => row.outcome === "Win").length;
       const draws = rows.filter(row => row.outcome === "Draw").length;
       const losses = rows.length - wins - draws;
+      const options = { includeOpponentOvr: true };
       body = `<p class="heading-meta">${esc(fixture[ownSide].name)} · ${wins} W · ${draws} D · ${losses} L</p>
-        ${scoutMatchTable(visible, "head-to-head-matches", "Previous meetings")}
-        ${scoutReportStatus(visible, reports)}
+        ${scoutMatchTable(visible, "head-to-head-matches", "Previous meetings", options)}
+        ${scoutReportStatus(visible, reports, options)}
         ${pagination(rows.length, page, key, scoutMatchCount)}`;
     }
   }
   return `<section class="scout-section scout-meetings" aria-label="Head-to-head">${heading}${body}</section>`;
 }
 
-function scoutMatchTable(rows, id, label) {
+function scoutMatchTable(rows, id, label, { includeOpponentOvr = false } = {}) {
   return `<div class="table-scroll" id="${id}" role="region" tabindex="0" aria-label="${label}">
       <table class="data-table scout-match-table"><thead><tr>
         <th scope="col">Opponent</th><th scope="col">Result</th><th scope="col">Formation</th>
-        <th scope="col" class="stat-col">XI OVR</th><th scope="col" class="stat-col">xG for / against</th>
+        <th scope="col" class="stat-col">${includeOpponentOvr ? "Our XI OVR" : "XI OVR"}</th>
+        ${includeOpponentOvr ? '<th scope="col" class="stat-col" title="Combined starting player OVRs at kickoff">Opponent XI OVR</th>' : ""}
+        <th scope="col" class="stat-col">xG for / against</th>
         <th scope="col" class="stat-col" title="Share of total passes">Poss. (est.)</th>
       </tr></thead><tbody>${rows.map(row => `<tr>
         <th scope="row">${esc(row.opponent)}<small>${formatDate(row.date)} · ${row.home ? "Home" : "Away"}
@@ -877,6 +882,7 @@ function scoutMatchTable(rows, id, label) {
         <td>${scoutResult(row.outcome)} <strong class="number">${row.goalsFor}–${row.goalsAgainst}</strong>${row.status === "FORFEITED" ? "<small>Forfeit</small>" : ""}</td>
         <td>${esc(formationLabel(row.team?.formation))}${row.rival?.formation ? `<small>vs ${esc(formationLabel(row.rival.formation))}</small>` : ""}</td>
         <td class="stat-col">${showNumber(row.team?.overall)}</td>
+        ${includeOpponentOvr ? `<td class="stat-col">${showNumber(row.rival?.overall)}</td>` : ""}
         <td class="stat-col">${scoutXg(row.team?.xG)} / ${scoutXg(row.rival?.xG)}</td>
         <td class="stat-col">${row.team?.possession == null ? "—" : percentFormat.format(row.team.possession / 100)}</td>
       </tr>`).join("")}</tbody></table>
