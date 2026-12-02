@@ -7,7 +7,7 @@ import {
   recentProgressionSources, scoutingBatch, walletClubs, walletPlayers, walletProgression,
 } from "./mfl.js";
 import { readFormationMatrix } from "./matrix-data.js";
-import { buildMatchPlan, scoutMatrixClub } from "./scout-plan.js";
+import { buildMatchPlan } from "./scout-plan.js";
 import { connectWallet, disconnectWallet, watchWallet } from "./wallet.js";
 
 const main = document.querySelector("#main");
@@ -279,8 +279,9 @@ function playerName(person) {
 }
 
 function selectBox(id, label, options, value, scope, setting) {
+  const filter = scope ? ` data-scope="${scope}" data-filter="${setting}"` : "";
   return `<label class="select-box"><span class="visually-hidden">${esc(label)}</span>
-    <select id="${id}" data-scope="${scope}" data-filter="${setting}">
+    <select id="${id}"${filter}>
       ${options.map(([key, text]) => `<option value="${esc(key)}"${key === value ? " selected" : ""}>${esc(text)}</option>`).join("")}
     </select>${icon("expand_more")}</label>`;
 }
@@ -404,8 +405,13 @@ function clubGroup(title, id, clubs, query, controls = "") {
   </section>`;
 }
 
+function walletClubResource() {
+  const address = wallet.address;
+  return resource("wallet-clubs:" + address, () => walletClubs(address));
+}
+
 function renderClubs() {
-  const entry = resource("wallet-clubs:" + wallet.address, () => walletClubs(wallet.address));
+  const entry = walletClubResource();
   const hero = pageHero("Clubs", "View the clubs you own and those where you’re on staff.");
   if (entry.status !== "ready") return hero + `<section class="panel section-gap">${entry.status === "loading" ? loading("Loading MFL clubs") : loadError(entry, "Clubs couldn't be loaded")}</section>`;
   const all = entry.value;
@@ -742,19 +748,21 @@ function renderProgression() {
   </section>`;
 }
 
-function breadcrumb(label, destination, current) {
+function breadcrumb(label, destination, current, switcher = "") {
   return `<nav class="breadcrumbs" aria-label="Breadcrumb">
     <a class="inline-link" href="${destination}">${label}</a>${icon("chevron_right")}
-    <span aria-current="page">${esc(current)}</span>
+    ${switcher || `<span aria-current="page">${esc(current)}</span>`}
   </nav>`;
+}
+
+function clubPath(id, view) {
+  return "#/clubs/" + id + (view === "squad" ? "" : "/" + view);
 }
 
 function clubNavigation(id, active) {
   return `<nav class="club-navigation section-nav" aria-label="Club sections">
-    ${Object.entries(clubSections).map(([view, label]) => {
-      const path = "#/clubs/" + id + (view === "squad" ? "" : "/" + view);
-      return `<a href="${path}"${view === active ? ' aria-current="page"' : ""}>${label}</a>`;
-    }).join("")}
+    ${Object.entries(clubSections).map(([view, label]) =>
+      `<a href="${clubPath(id, view)}"${view === active ? ' aria-current="page"' : ""}>${label}</a>`).join("")}
   </nav>`;
 }
 
@@ -1007,11 +1015,10 @@ function scoutPlanLineup(lineup) {
         ${playerOvr(slot.player.overall, true)}` : "<span>Unfilled</span>"}</li>`).join("")}</ul></details>`;
 }
 
-function scoutMatchPlan(match, ownSide, clubId, recentRows, meetingEntry, dependencies) {
-  const club = scoutMatrixClub(clubId, match[ownSide].squadId);
+function scoutMatchPlan(match, clubId, recentRows, meetingEntry, dependencies) {
   const squad = resource("club-roster:" + clubId, () => clubPlayers(clubId), clubMatchRefreshMs);
   const formations = resource("formation-positions", formationPositions);
-  const saved = club ? resource("scout-matrix-history", readFormationMatrix, clubMatchRefreshMs) : null;
+  const saved = resource("scout-matrix-history", readFormationMatrix, clubMatchRefreshMs);
   const meetings = (meetingEntry?.value ?? []).slice(0, scoutMatchCount);
   const reports = scoutReports(meetings);
   const panel = content => `<section class="scout-section scout-plan"><h4>Match plan</h4>${content}</section>`;
@@ -1021,16 +1028,16 @@ function scoutMatchPlan(match, ownSide, clubId, recentRows, meetingEntry, depend
   if (squad.status === "error") return panel(loadError(squad, "Squad couldn't be loaded"));
   if (formations.status === "error") return panel(loadError(formations, "Formation positions couldn't be loaded"));
   const plan = buildMatchPlan({
-    definitions: formations.value, squad: squad.value, matrixClub: club, matrixRows: saved?.value ?? [],
+    definitions: formations.value, squad: squad.value, matrixRows: saved.value ?? [],
     recent: recentRows, meetings: scoutRows(meetings, reports?.value), kickoff: match.date,
   });
   const current = plan.lineup;
   const outlook = plan.outlook;
-  const evidence = saved?.status === "error"
+  const evidence = saved.status === "error"
     ? `<p class="scout-status">Formation Matrix couldn’t be loaded. <button class="text-button" type="button" data-action="retry" data-key="${saved.key}">Retry matrix history</button></p>`
-    : club && plan.matrixCount
-      ? `<p class="heading-meta">Matrix history · ${plan.matrixCount} matches${plan.engine ? " · Engine " + esc(plan.engine) : ""}</p>`
-      : `<p class="heading-meta">No saved matrix matches for this squad. <a class="inline-link" href="./results/#matrix">Open Counter matrix</a></p>`;
+    : plan.matrixCount
+      ? `<p class="heading-meta">All Clubs matrix · ${showNumber(plan.matrixCount)} ${plan.matrixCount === 1 ? "match" : "matches"}${plan.engine ? " · Engine " + esc(plan.engine) : ""}</p>`
+      : `<p class="heading-meta">No eligible matches in the All Clubs matrix. <a class="inline-link" href="./results/#matrix">Open Counter matrix</a></p>`;
   return panel(`<div class="scout-plan-overview">
     <div><span>${plan.pick ? "Suggested formation" : "Squad fit"}</span>
       <strong>${current?.count ? esc(formationLabel(current.code)) : "—"}</strong>
@@ -1075,7 +1082,7 @@ function fixtureScouting(match, opponent, ownSide, clubId) {
   const recent = (history.value ?? []).filter(previous => previous.id !== match.id && (!match.date || previous.date < match.date)).slice(0, scoutMatchCount);
   const reports = scoutReports(recent);
   const rows = scoutRows(recent, reports?.value);
-  const plan = scoutMatchPlan(match, ownSide, clubId, rows, previousMeetings, [history, reports]);
+  const plan = scoutMatchPlan(match, clubId, rows, previousMeetings, [history, reports]);
   if (history.status === "loading") return heading + plan + meetings + loading("Loading opponent history", 2);
   if (history.status === "error") return heading + plan + meetings + loadError(history, "Opponent history couldn't be loaded");
   if (!recent.length) return heading + scoutSummary([], standing) + standingsError + plan + meetings +
@@ -1241,13 +1248,16 @@ function clubProgressionPanel(id) {
 }
 
 function renderClub(id, view) {
-  const savedTeams = resources.get("wallet-clubs:" + wallet.address)?.value;
-  const known = savedTeams?.find(team => team.id === id);
+  const savedTeams = walletClubResource().value ?? [];
+  const known = savedTeams.find(team => team.id === id);
   const detail = known && (view === "squad" || view === "training" || known.squadIds.length)
     ? { status: "ready", value: known } : resource("club:" + id, () => club(id));
   const team = detail.value || known;
   const title = team?.name || "Club " + id;
-  const hero = breadcrumb("Clubs", "#/clubs", title) + `<section class="hero profile-hero profile-club ${team ? "has-portrait" : ""}">
+  const options = savedTeams.map(team => [team.id, team.name]).sort((a, b) => a[1].localeCompare(b[1]));
+  if (options.length && !known) options.unshift([id, title]);
+  const switcher = options.length ? selectBox("club-switcher", "Switch club", options, id) : "";
+  const hero = breadcrumb("Clubs", "#/clubs", title, switcher) + `<section class="hero profile-hero profile-club ${team ? "has-portrait" : ""}">
     <div class="hero-content"><h1>${esc(title)}</h1>
       ${team ? `<p>${[locationName(team), divisionName(team)].filter(Boolean).map(esc).join(" · ")}</p>` : ""}
     </div>
@@ -1735,6 +1745,10 @@ function render(preserveFocus = false) {
 }
 
 function changeFilter(event) {
+  if (event.target.id === "club-switcher") {
+    if (/^\d+$/u.test(event.target.value)) window.location.hash = clubPath(event.target.value, getRoute().view);
+    return;
+  }
   if (event.target.id === "price-player-id") {
     priceLookup.draft = event.target.value;
     if (priceLookup.error) {

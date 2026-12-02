@@ -536,6 +536,8 @@ input::placeholder, textarea::placeholder { color: var(--soft); }
 
 .breadcrumbs { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: .88rem; margin-bottom: 12px; }
 .breadcrumbs .icon { font-size: 1rem; color: var(--soft); }
+.breadcrumbs .select-box { min-width: 0; max-width: 22rem; }
+.breadcrumbs select { width: 100%; min-height: 34px; padding-block: 4px; font-size: inherit; text-overflow: ellipsis; }
 .inline-link { font-weight: 650; color: var(--lime-text); }
 .profile-hero { min-height: 218px; }
 .profile-hero h1 { font-size: clamp(2rem, 4.6vw, 3.65rem); }

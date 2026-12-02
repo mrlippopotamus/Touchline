@@ -1,15 +1,11 @@
 import { analyse, DEFAULT_PRIOR } from "../results/analysis.js";
-import { CLUBS, hasMatchAnalysis, key, orderedEngines } from "../results/matches.js";
+import { hasMatchAnalysis, key, orderedEngines } from "../results/matches.js";
 
 const formationVariants = {
   att: "attack", attacking: "attack", def: "defend", defense: "defend",
   defence: "defend", defensive: "defend",
 };
 const ratings = value => Number.isFinite(value) && value > 0 && value <= 100;
-
-export function scoutMatrixClub(clubId, squadId) {
-  return CLUBS.find(club => club.mflClubId === clubId && (!squadId || club.mflSquadId === squadId)) ?? null;
-}
 
 function formationKey(value) {
   const text = key(value).replace(/[–—−]/gu, "-").replace(/\s*-\s*/gu, "-");
@@ -148,17 +144,16 @@ function compareChannels(lineup, opponents) {
   });
 }
 
-export function buildMatchPlan({ definitions, squad, matrixClub, matrixRows, recent, meetings, kickoff }) {
+export function buildMatchPlan({ definitions, squad, matrixRows, recent, meetings, kickoff }) {
   const layouts = formationLayouts(definitions);
   const active = [...new Map(squad.filter(player => player.id && ratings(player.overall) && player.retirement !== 0)
     .map(player => [player.id, player])).values()]
     .sort((a, b) => b.overall - a.overall || a.id.localeCompare(b.id));
   const eligible = matrixRows.filter(match => hasMatchAnalysis(match) && (!match.status || match.status === "ENDED")
     && (!kickoff || Date.parse(match.date) < kickoff));
-  const clubRows = matrixClub ? eligible.filter(row => row.club === matrixClub.name) : [];
-  const engine = orderedEngines(clubRows).find(Boolean) ?? null;
-  const matrix = analyse(clubRows.length ? eligible.filter(row => !engine || row.engineVersion === engine) : []);
-  const clubEvidence = matrix.rows.filter(row => row.club === matrixClub?.name)
+  const engine = orderedEngines(eligible)[0] ?? null;
+  const matrix = analyse(engine ? eligible.filter(row => row.engineVersion === engine) : eligible);
+  const matrixEvidence = matrix.rows
     .map(row => ({ ...row, id: row.mflId || (/^\d+$/u.test(row.reference) ? row.reference : null), source: "matrix" }));
   const outlook = recentFormations(recent, meetings);
   const opponent = recent.find(row => row.team?.lineup?.length)
@@ -170,7 +165,7 @@ export function buildMatchPlan({ definitions, squad, matrixClub, matrixRows, rec
     ...player, position: slots.get(player.index)?.position ?? player.position, x: slots.get(player.index)?.x,
   }));
   const samples = uniqueEvidence([
-    ...reportedEvidence(meetings, "meetings"), ...clubEvidence, ...reportedEvidence(recent, "recent"),
+    ...reportedEvidence(meetings, "meetings"), ...matrixEvidence, ...reportedEvidence(recent, "recent"),
   ]);
   const lineups = [...layouts].map(([id, layout]) => ({ id, code: layout.code, ...fillLineup(active, layout.slots) }));
   const candidates = lineups.flatMap(lineup => {
@@ -183,6 +178,6 @@ export function buildMatchPlan({ definitions, squad, matrixClub, matrixRows, rec
     .sort((a, b) => a.overall - b.overall).slice(0, 2);
   return {
     candidates: candidates.slice(0, 3), pick, lineup, weaknesses, matchups: compareChannels(lineup, opponents),
-    opponent, outlook, engine, matrixCount: clubEvidence.length, evidenceCount: samples.length,
+    opponent, outlook, engine, matrixCount: matrixEvidence.length, evidenceCount: samples.length,
   };
 }
