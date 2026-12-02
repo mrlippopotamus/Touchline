@@ -8,6 +8,7 @@ const LISTING_PAGE_SIZE = 50;
 const previousListingStatuses = ["CANCELED", "EXPIRED", "MISSING_PLAYER"];
 export const MATCH_PAGE_SIZE = 25;
 export const SCOUTING_PAGE_SIZE = 50;
+export const MARKETPLACE_LISTING_LIMIT = 20;
 
 // A public example used in the mfl-data repository's dataset documentation.
 export const SAMPLE_WALLET = "0x55e8be2966409ed4";
@@ -169,6 +170,14 @@ async function get(path, params, signal) {
   return response.json();
 }
 
+export async function playerProgressions(ids, interval, signal) {
+  const progressions = await get("/players/progressions", { playersIds: ids.join(","), interval }, signal);
+  if (!progressions || typeof progressions !== "object" || Array.isArray(progressions)) {
+    throw new Error("MFL returned an incomplete progression batch. Try again.");
+  }
+  return progressions;
+}
+
 export async function scoutingBatch(filters, cursor, signal, order) {
   const params = { limit: SCOUTING_PAGE_SIZE };
   for (const { key } of SCOUTING_RANGES) {
@@ -196,13 +205,7 @@ export async function scoutingBatch(filters, cursor, signal, order) {
     seen.add(player.id);
     previousId = id;
   }
-  const progressions = await get("/players/progressions", {
-    playersIds: players.map(player => player.id).join(","),
-    interval: filters.interval,
-  }, signal);
-  if (!progressions || typeof progressions !== "object" || Array.isArray(progressions)) {
-    throw new Error("MFL returned an incomplete progression batch. Try again.");
-  }
+  const progressions = await playerProgressions(players.map(person => person.id), filters.interval, signal);
   const rows = players.map(person => {
     const changes = progressions[person.id];
     if (changes !== null && (!changes || typeof changes !== "object" || Array.isArray(changes))) {
@@ -281,15 +284,37 @@ export async function playerListing(id) {
   return { profile, available, current: available ? priceListing(listing) : null };
 }
 
-export async function previousListingPage(profile, cursor) {
+export async function latestPlayerListings() {
+  const raw = await get("/listings", {
+    type: "PLAYER", view: "full", marketplace: "mfl", status: "AVAILABLE", limit: MARKETPLACE_LISTING_LIMIT,
+  });
+  const listings = list(raw, "listings", "items", "data").flatMap(row => {
+    if (row?.status !== "AVAILABLE") return [];
+    const profile = toPlayer(row.player);
+    const current = priceListing(row);
+    return profile && current ? [{ profile, current }] : [];
+  }).sort((a, b) => (b.current.createdAt ?? 0) - (a.current.createdAt ?? 0));
+  const players = new Set();
+  return listings.filter(({ profile }) => {
+    if (players.has(profile.id)) return false;
+    players.add(profile.id);
+    return true;
+  }).slice(0, MARKETPLACE_LISTING_LIMIT);
+}
+
+export async function previousListingPage(profile, cursor, signal) {
   // The marketplace filters by name. Only actual player IDs identify matching listings.
-  const name = profile.name.slice(0, 20).trimEnd();
+  const fullName = profile.name.trim();
+  const searchName = /[%_;\\=#'’-]/u.test(fullName)
+    ? (fullName.match(/[\p{L}\p{M}\p{N}]+/gu) ?? []).sort((a, b) => b.length - a.length)[0] ?? ""
+    : fullName;
+  const name = searchName.slice(0, 20).trimEnd();
   if (name.length < 3) throw new Error("PlayMFL needs at least three characters to look up a listing history.");
   const raw = await get("/listings", {
     type: "PLAYER", view: "full", marketplace: "mfl", name,
     status: previousListingStatuses.join(","), limit: LISTING_PAGE_SIZE,
     ...(cursor ? { beforeListingId: cursor } : {}),
-  });
+  }, signal);
   const listings = list(raw, "listings", "items", "data");
   const next = listings.length === LISTING_PAGE_SIZE ? recordId(listings.at(-1)?.listingResourceId) : null;
   if (listings.length === LISTING_PAGE_SIZE && (!next || next === cursor)) {
@@ -298,6 +323,22 @@ export async function previousListingPage(profile, cursor) {
   const rows = listings.filter(row => recordId(row?.player?.id) === profile.id && previousListingStatuses.includes(row.status))
     .map(priceListing).filter(Boolean);
   return { rows: [...new Map(rows.map(row => [row.id, row])).values()], cursor: next };
+}
+
+export async function lowestPreviousListing(profile, currentId, signal) {
+  const checked = new Set();
+  let cursor = null;
+  let lowest = null;
+  do {
+    const page = await previousListingPage(profile, cursor, signal);
+    for (const row of page.rows) {
+      if (row.id !== currentId && (lowest === null || row.price < lowest)) lowest = row.price;
+    }
+    cursor = page.cursor;
+    if (cursor && checked.has(cursor)) throw new Error("PlayMFL repeated an earlier listing page. Try again.");
+    if (cursor) checked.add(cursor);
+  } while (cursor);
+  return lowest;
 }
 
 export async function club(id) {

@@ -1,9 +1,9 @@
 import {
-  ATTRIBUTES, MATCH_PAGE_SIZE, POSITIONS, SAMPLE_WALLET, SCOUTING_PAGE_SIZE, SCOUTING_RANGES, club, clubPlayers,
+  ATTRIBUTES, MARKETPLACE_LISTING_LIMIT, MATCH_PAGE_SIZE, POSITIONS, SAMPLE_WALLET, SCOUTING_PAGE_SIZE, SCOUTING_RANGES, club, clubPlayers,
   clubMatches, clubMatchStats, clubPlayerGains, clubProgressionHistories, clubTrainingCoaches,
   experienceHistory, formationPositions, hasScoutMatchStats, headToHeadMatches, matchPage, normaliseAddress, number,
-  opponentMatchReports, opponentRecentMatches,
-  opponentStandings, player, playerListing, previousListingPage, readable,
+  latestPlayerListings, lowestPreviousListing, opponentMatchReports, opponentRecentMatches,
+  opponentStandings, player, playerListing, playerProgressions, previousListingPage, readable,
   recentProgressionSources, scoutingBatch, walletClubs, walletPlayers, walletProgression,
 } from "./mfl.js";
 import { readFormationMatrix } from "./matrix-data.js";
@@ -42,6 +42,10 @@ const scoutingDefaults = { position: "", interval: "MONTH", field: "overall", mi
 const scouting = { draft: { ...scoutingDefaults }, search: null, order: null, filterError: "" };
 const priceLookup = { draft: null, error: "" };
 const listingStatusLabels = { CANCELED: "Withdrawn", EXPIRED: "Expired", MISSING_PLAYER: "Removed" };
+const marketplaceFeedKey = "marketplace-listings";
+const marketplaceProgressKey = "marketplace-progressions";
+const marketplaceHistory = new Map();
+let marketplaceHistoryRequest = null;
 const scoutingBatchesPerSearch = 5;
 const scoutingPlayerColumns = [
   { key: "name", short: "Player", title: "Player surname", remoteField: "lastName" },
@@ -69,7 +73,7 @@ function chooseWallet(address, mode) {
   filters.clear();
   if (walletDialog.open) walletDialog.close();
   const route = getRoute();
-  if (route.id && route.section !== "prices") window.location.hash = "#/players";
+  if (route.id && route.section !== "marketplace") window.location.hash = "#/players";
   else render();
   announcement.textContent = mode === "sample" ? "Viewing sample wallet" : "Viewing wallet " + address;
 }
@@ -77,7 +81,9 @@ function chooseWallet(address, mode) {
 function getRoute() {
   const [section, id, view, ...extra] = window.location.hash.replace(/^#\/?/, "").split("/");
   if (!section || section === "home") return { section: "home" };
-  if (section === "prices") return { section, id: !view && !extra.length ? listingPlayerId(id) : "" };
+  if (section === "marketplace" || section === "prices") {
+    return { section: "marketplace", id: !view && !extra.length ? listingPlayerId(id) : "" };
+  }
   if (id && /^\d+$/.test(id) && !extra.length) {
     if (section === "players" && !view) return { section, id };
     const clubView = !view || view === "roster" ? "squad" : view;
@@ -199,7 +205,7 @@ function renderHome() {
         ${homeToolLink("Results", "Review matches and compare formations by engine version.", "./results/#matches", icon("sports_soccer"))}
       </div>
       <section class="home-prices" aria-label="Listing price lookup">
-        ${homeToolLink("Prices", "Current asking price and previous listings.", "#/prices", "$")}
+        ${homeToolLink("Marketplace", "Latest player listings and previous asking prices.", "#/marketplace", "$")}
         ${priceLookupForm("", "Check prices")}
       </section>
     </div>
@@ -1269,7 +1275,7 @@ function profileHero(person) {
       <div class="profile-meta">${rating(person.overall, " OVR")}${positions(person)}
         ${label ? `<span>${esc(label)}</span>` : ""}<span class="wallet-id">#${person.id}</span>
         <a class="text-button hero-link" href="https://app.playmfl.com/players/${person.id}" target="_blank" rel="noopener noreferrer">View on PlayMFL</a>
-        <a class="text-button hero-link" href="#/prices/${person.id}">Listing prices</a>
+        <a class="text-button hero-link" href="#/marketplace/${person.id}">Listing prices</a>
       </div>
     </div><div class="profile-picture">${portrait(person)}</div>
   </section>`;
@@ -1442,20 +1448,138 @@ function priceLookupForm(id, label = "Search") {
   </form>`;
 }
 
-function renderListingPrices(id) {
-  const search = pageHero("Listing prices", "Search a player ID to see their current and previous asking prices on PlayMFL.", false) +
+function marketplaceHistoryId({ profile, current }) {
+  return "market-history-" + profile.id + "-" + current.id;
+}
+
+function marketplacePreviousPrice(listing) {
+  const result = marketplaceHistory.get(marketplaceHistoryId(listing));
+  if (!result) return '<span class="muted">Checking…</span>';
+  if (result.error) return `<span class="muted" title="${esc(result.error)}">Unavailable</span>`;
+  if (result.price === null) return '<span class="muted">None found</span>';
+  return `<a class="inline-link number" href="#/marketplace/${listing.profile.id}" title="View listing price history">${esc(priceFormat.format(result.price))}</a>`;
+}
+
+function marketplaceHistoryNotice(listings) {
+  const failed = listings.filter(listing => marketplaceHistory.get(marketplaceHistoryId(listing))?.error);
+  if (!failed.length) return "";
+  return `<span>Previous prices couldn’t be checked for ${failed.length} ${failed.length === 1 ? "player" : "players"}.</span>
+    <button class="button" type="button" data-action="retry-marketplace-history">Retry previous prices</button>`;
+}
+
+function stopMarketplaceHistory() {
+  marketplaceHistoryRequest?.controller.abort();
+  marketplaceHistoryRequest = null;
+}
+
+function clearMarketplaceFeed() {
+  stopMarketplaceHistory();
+  marketplaceHistory.clear();
+  resources.delete(marketplaceFeedKey);
+  resources.delete(marketplaceProgressKey);
+}
+
+function checkMarketplaceHistory(listings) {
+  const key = listings.map(marketplaceHistoryId).join(",");
+  if (marketplaceHistoryRequest?.key === key) return;
+  stopMarketplaceHistory();
+  const pending = listings.filter(listing => !marketplaceHistory.has(marketplaceHistoryId(listing)));
+  if (!pending.length) return;
+
+  const request = { key, controller: new AbortController() };
+  const { signal } = request.controller;
+  marketplaceHistoryRequest = request;
+  async function checkNext() {
+    while (pending.length && !signal.aborted) {
+      const listing = pending.shift();
+      const id = marketplaceHistoryId(listing);
+      let result;
+      try {
+        result = { price: await lowestPreviousListing(listing.profile, listing.current.id, signal) };
+      } catch (error) {
+        result = { error: error.message || "PlayMFL’s listing history could not be loaded." };
+      }
+      if (signal.aborted) return;
+      marketplaceHistory.set(id, result);
+      const cell = document.getElementById(id);
+      if (cell) cell.innerHTML = marketplacePreviousPrice(listing);
+      const notice = document.getElementById("marketplace-history-notice");
+      if (notice) {
+        const message = marketplaceHistoryNotice(listings);
+        if (notice.innerHTML !== message) notice.innerHTML = message;
+        notice.hidden = !message;
+      }
+    }
+  }
+  void Promise.all([checkNext(), checkNext()]).finally(() => {
+    if (marketplaceHistoryRequest === request) marketplaceHistoryRequest = null;
+  });
+}
+
+function marketplaceGrowth(changes) {
+  if (changes !== null && (!changes || typeof changes !== "object" || Array.isArray(changes))) return "—";
+  const growth = changes ?? {};
+  const attributes = ATTRIBUTES.flatMap(field => {
+    const gain = getGain(growth, field.key);
+    return gain ? [field.short + " " + showGain(gain)] : [];
+  });
+  return `<strong>${showGain(getGain(growth, "overall"))} OVR</strong>${attributes.length
+    ? `<small class="marketplace-attributes">${attributes.join(" · ")}</small>` : ""}`;
+}
+
+function renderLatestListings() {
+  const feed = resource(marketplaceFeedKey, latestPlayerListings);
+  const listings = feed.value ?? [];
+  let body;
+  if (feed.status === "loading") body = loading("Loading the latest PlayMFL listings", 5);
+  else if (feed.status === "error") body = loadError(feed, "Latest listings couldn’t be loaded");
+  else if (!listings.length) body = notice("No active player listings", "PlayMFL returned no available player listings.", { symbol: "search" });
+  else {
+    const progression = resource(marketplaceProgressKey, () => playerProgressions(listings.map(listing => listing.profile.id), "MONTH"));
+    checkMarketplaceHistory(listings);
+    const historyNotice = marketplaceHistoryNotice(listings);
+    body = `<div class="table-scroll marketplace-scroll" role="region" tabindex="0" aria-label="Latest player listings">
+      <table class="data-table marketplace-table"><thead><tr><th scope="col">Player</th><th scope="col">Position</th>
+        <th scope="col" class="stat-col">OVR</th><th scope="col">30-day progression</th>
+        <th scope="col">Asking price</th><th scope="col" title="Lowest asking price on withdrawn, expired and removed listings">Lowest previous ask</th>
+        <th scope="col">Listed</th></tr></thead><tbody>
+      ${listings.map(listing => {
+        const { profile, current } = listing;
+        return `<tr>
+          <th scope="row">${playerName(profile)}</th><td>${positions(profile)}</td><td class="stat-col">${rating(profile.overall)}</td>
+          <td>${progression.status === "loading" ? '<span class="muted">Checking…</span>' : marketplaceGrowth(progression.value?.[profile.id])}</td>
+          <td><a class="inline-link number" href="#/marketplace/${profile.id}" title="View listing price history">${esc(priceFormat.format(current.price))}</a></td>
+          <td id="${marketplaceHistoryId(listing)}">${marketplacePreviousPrice(listing)}</td>
+          <td>${listingDate(current.createdAt)}</td>
+        </tr>`;
+      }).join("")}</tbody></table></div>
+      ${progression.status === "error" ? `<div class="table-footer"><span>30-day progression couldn’t be loaded.</span>
+        <button class="button" type="button" data-action="retry" data-key="${marketplaceProgressKey}">Retry progression</button></div>` : ""}
+      <div class="table-footer" id="marketplace-history-notice"${historyNotice ? "" : " hidden"}>${historyNotice}</div>`;
+  }
+  return `<section class="panel section-gap" aria-labelledby="marketplace-listings-title">
+    <div class="panel-heading"><div><h2 id="marketplace-listings-title">Latest player listings</h2>
+      <p class="heading-meta">${listings.length ? showNumber(listings.length) + " active listings · Newest first" : "Up to " + MARKETPLACE_LISTING_LIMIT + " active listings"}</p></div>
+      ${feed.status === "ready" ? '<button class="button" type="button" data-action="refresh-marketplace">Refresh listings</button>' : ""}</div>
+    ${body}
+  </section>`;
+}
+
+function renderMarketplace(id) {
+  const search = pageHero("Marketplace", "Browse the latest PlayMFL player listings or look up a player’s asking prices by ID.", false) +
     `<section class="panel section-gap" aria-label="Player ID lookup">${priceLookupForm(id)}</section>`;
-  if (!id) return search;
+  if (!id) return search + renderLatestListings();
+  const back = '<p class="section-gap"><a class="text-button" href="#/marketplace">Back to latest listings</a></p>';
   const detail = resource("listing-player:" + id, () => playerListing(id), listingRefreshMs);
   if (detail.status !== "ready") {
     const body = detail.status === "loading"
       ? loading("Loading listing for player " + id, 2) : loadError(detail, "Player couldn't be loaded");
-    return search + `<section class="panel section-gap" aria-label="Player listing">${body}</section>`;
+    return search + back + `<section class="panel section-gap" aria-label="Player listing">${body}</section>`;
   }
   const { profile, current, available } = detail.value;
   const previous = resource("listing-history:" + id, () => previousListingPage(profile), listingRefreshMs);
   const amount = current ? priceFormat.format(current.price) : available ? "Price unavailable" : "No active listing";
-  return search + `<section class="panel section-gap" aria-labelledby="current-price-heading">
+  return search + back + `<section class="panel section-gap" aria-labelledby="current-price-heading">
     <div class="panel-heading">
       ${playerName(profile)}
       <div class="current-listing-price">
@@ -1549,8 +1673,10 @@ function render(preserveFocus = false) {
   const focusId = preserveFocus && main.contains(active) ? active.id : "";
   const selection = focusId && active instanceof HTMLInputElement ? [active.selectionStart, active.selectionEnd] : null;
   const openTimeline = main.querySelector(".timeline")?.open;
-  const scoutingScroll = preserveFocus ? main.querySelector(".scouting-table-scroll")?.scrollLeft : 0;
+  const scrollSelector = ".scouting-table-scroll, .marketplace-scroll";
+  const tableScroll = preserveFocus ? main.querySelector(scrollSelector)?.scrollLeft : 0;
   const page = getRoute();
+  if (page.section !== "marketplace" || page.id) stopMarketplaceHistory();
   for (const link of document.querySelectorAll("[data-nav]")) {
     if (link.dataset.nav === page.section) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
@@ -1560,13 +1686,13 @@ function render(preserveFocus = false) {
   else if (page.section === "clubs") view = page.id ? renderClub(page.id, page.view) : renderClubs();
   else if (page.section === "progression") view = renderProgression();
   else if (page.section === "scouting") view = renderScouting();
-  else if (page.section === "prices") view = renderListingPrices(page.id);
+  else if (page.section === "marketplace") view = renderMarketplace(page.id);
   else view = page.id ? renderPlayer(page.id) : renderPlayers();
   chartObserver?.disconnect();
   main.innerHTML = view;
-  if (scoutingScroll) {
-    const scroller = main.querySelector(".scouting-table-scroll");
-    if (scroller) scroller.scrollLeft = scoutingScroll;
+  if (tableScroll) {
+    const scroller = main.querySelector(scrollSelector);
+    if (scroller) scroller.scrollLeft = tableScroll;
   }
   if (openTimeline && preserveFocus) {
     const timeline = main.querySelector(".timeline");
@@ -1721,7 +1847,7 @@ async function loadEarlierPrices(id) {
   } finally {
     entry.loadingMore = false;
     const route = getRoute();
-    if (route.section === "prices" && route.id === id && resources.get(key) === entry) {
+    if (route.section === "marketplace" && route.id === id && resources.get(key) === entry) {
       render(true);
       const control = document.getElementById("earlier-prices") || document.getElementById("previous-prices-heading");
       control?.focus({ preventScroll: true });
@@ -1794,6 +1920,17 @@ document.addEventListener("click", event => {
     case "earlier-prices":
       void loadEarlierPrices(button.dataset.id);
       break;
+    case "refresh-marketplace":
+      clearMarketplaceFeed();
+      render(true);
+      break;
+    case "retry-marketplace-history":
+      for (const [id, result] of marketplaceHistory) {
+        if (result.error) marketplaceHistory.delete(id);
+      }
+      stopMarketplaceHistory();
+      render(true);
+      break;
     case "scouting-reset":
       scouting.draft = { ...scoutingDefaults };
       scouting.order = null;
@@ -1831,7 +1968,7 @@ main.addEventListener("submit", event => {
     priceLookup.error = "";
     resources.delete("listing-player:" + id);
     resources.delete("listing-history:" + id);
-    const hash = "#/prices/" + id;
+    const hash = "#/marketplace/" + id;
     if (location.hash === hash) render(true);
     else location.hash = hash;
     return;
@@ -1873,6 +2010,11 @@ document.querySelector(".skip-link").addEventListener("click", event => {
 window.addEventListener("hashchange", () => {
   priceLookup.draft = null;
   priceLookup.error = "";
+  const route = getRoute();
+  const feed = resources.get(marketplaceFeedKey);
+  if (route.section === "marketplace" && !route.id && feed?.status === "ready" && Date.now() - feed.loadedAt >= listingRefreshMs) {
+    clearMarketplaceFeed();
+  }
   render();
   window.scrollTo(0, 0);
   main.focus({ preventScroll: true });

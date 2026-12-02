@@ -582,6 +582,11 @@ input::placeholder, textarea::placeholder { color: var(--soft); }
 .panel-heading .current-listing-price h2 { color: var(--muted); font-size: .875rem; font-weight: 650; letter-spacing: normal; }
 .listing-amount { color: var(--lime-text); font-family: var(--display); font-size: clamp(1.45rem, 3vw, 2rem); font-weight: 800; line-height: 1.2; }
 .price-table td:first-child { white-space: normal; }
+.marketplace-table :is(th, td):first-child { position: sticky; left: 0; z-index: 1; min-width: 155px; }
+.marketplace-table tbody th:first-child { background: var(--panel); }
+.marketplace-table tbody tr:hover th:first-child { background: var(--panel-hover); }
+.marketplace-table .position-tags .secondary-position { display: inline-flex; }
+.marketplace-attributes { display: block; margin-top: 3px; max-width: 235px; color: var(--muted); white-space: normal; }
 
 @media (max-width: 1080px) {
   .header-inner { padding: 0 25px; gap: 14px; }
@@ -680,7 +685,7 @@ input::placeholder, textarea::placeholder { color: var(--soft); }
   .search-box input { width: 100%; }
   .filters .select-box select { font-size: .8rem; }
 }
-@media (max-width: 340px) {
+@media (max-width: 420px) {
   .main-nav { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
 @media (prefers-reduced-motion: reduce) {
