@@ -1297,9 +1297,10 @@ function profileHero(person) {
 
 function attributesPanel(person) {
   const stats = ATTRIBUTES.filter(field => person.attributes[field.key] !== null);
+  const heightInches = Math.round((person.height ?? 0) / 2.54);
   const facts = [
     ["Age", person.age === null ? "" : person.age + " years"],
-    ["Height", person.height === null ? "" : person.height + " cm"],
+    ["Height", heightInches > 0 ? `${Math.floor(heightInches / 12)} ft ${heightInches % 12} in` : ""],
     ["Preferred foot", person.foot],
     ["Nationality", person.nationality],
     ["Agent", person.agentName],
@@ -1555,13 +1556,14 @@ function renderLatestListings() {
     const historyNotice = marketplaceHistoryNotice(listings);
     body = `<div class="table-scroll marketplace-scroll" role="region" tabindex="0" aria-label="Latest player listings">
       <table class="data-table marketplace-table"><thead><tr><th scope="col">Player</th><th scope="col">Position</th>
-        <th scope="col" class="stat-col">OVR</th><th scope="col">30-day progression</th>
+        <th scope="col" class="stat-col">Age</th><th scope="col" class="stat-col">OVR</th><th scope="col">30-day progression</th>
         <th scope="col">Asking price</th><th scope="col" title="Lowest asking price on withdrawn, expired and removed listings">Lowest previous ask</th>
         <th scope="col">Listed</th></tr></thead><tbody>
       ${listings.map(listing => {
         const { profile, current } = listing;
         return `<tr>
-          <th scope="row">${playerName(profile)}</th><td>${positions(profile)}</td><td class="stat-col">${playerOvr(profile.overall)}</td>
+          <th scope="row">${playerName(profile)}</th><td>${positions(profile)}</td>
+          <td class="stat-col">${showNumber(profile.age)}</td><td class="stat-col">${playerOvr(profile.overall)}</td>
           <td>${progression.status === "loading" ? '<span class="muted">Checking…</span>' : marketplaceGrowth(progression.value?.[profile.id])}</td>
           <td><a class="inline-link number" href="#/marketplace/${profile.id}" title="View listing price history">${esc(priceFormat.format(current.price))}</a></td>
           <td id="${marketplaceHistoryId(listing)}">${marketplacePreviousPrice(listing)}</td>
