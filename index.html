@@ -44,7 +44,7 @@
     <div class="footer-inner"><strong>Touchline</strong><span>MFL game data on Flow</span></div>
   </footer>
 
-  <dialog class="wallet-dialog" id="wallet-dialog" aria-labelledby="wallet-title">
+  <dialog class="wallet-dialog" id="wallet-dialog" aria-labelledby="wallet-title" data-wallet-connection-log="https://touchline-wallet-submissions.intentjellyfish4.chatgpt.site">
     <div class="dialog-heading">
       <span class="dialog-icon icon" aria-hidden="true">account_balance_wallet</span>
       <button class="icon-button" type="button" data-action="close-wallet" aria-label="Close wallet settings"><span class="icon" aria-hidden="true">close</span></button>
@@ -52,7 +52,8 @@
     <h2 id="wallet-title">Choose a wallet</h2>
     <p class="muted">Connect your Flow wallet or enter a public wallet address to see its MFL data.</p>
     <p class="connection-info" id="connection-info" hidden></p>
-    <button class="button primary wallet-connect" id="connect-flow" type="button" data-action="connect"><span class="icon" aria-hidden="true">account_balance_wallet</span>Connect Flow wallet</button>
+    <button class="button primary wallet-connect" id="connect-flow" type="button" data-action="connect" aria-describedby="connection-notice"><span class="icon" aria-hidden="true">account_balance_wallet</span>Connect Flow wallet</button>
+    <p class="muted" id="connection-notice">When your wallet verifies a connection, Touchline records your public Flow address and connection time in an owner-only log.</p>
     <button class="button wallet-connect" id="disconnect-flow" type="button" data-action="disconnect" hidden>Disconnect Flow wallet</button>
     <div class="dialog-divider"><span>View by address</span></div>
     <form id="wallet-form" novalidate>
