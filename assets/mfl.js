@@ -504,9 +504,13 @@ function reportTotal(rows, field) {
   return values.includes(null) ? null : values.reduce((total, value) => total + value, 0);
 }
 
-export async function clubMatchStats(id, includeLineups = false) {
+function matchReportSources(id, signal) {
   const path = "/matches/" + id;
-  const [detail, report] = await Promise.allSettled([get(path, { withFormations: true }), get(path + "/report")]);
+  return Promise.allSettled([get(path, { withFormations: true }, signal), get(path + "/report", undefined, signal)]);
+}
+
+export async function clubMatchStats(id, includeLineups = false) {
+  const [detail, report] = await matchReportSources(id);
   const match = detail.value?.match ?? detail.value;
   const homeRows = report.value?.home?.playersStats;
   const awayRows = report.value?.away?.playersStats;
@@ -533,6 +537,35 @@ export async function clubMatchStats(id, includeLineups = false) {
     engineVersion: match?.engine ?? null,
     retryable: [detail, report].some(entry => entry.status === "rejected" && entry.reason?.status !== 404),
   };
+}
+
+export async function matchReviewReport(id, signal) {
+  const [detail, report] = await matchReportSources(id, signal);
+  if (report.status === "rejected") throw report.reason;
+  const match = detail.value?.match ?? detail.value;
+  const sides = ["home", "away"].map(side => {
+    const rows = report.value?.[side]?.playersStats;
+    if (!Array.isArray(rows) || !rows.length) return null;
+    const positions = match?.[side + "Formation"]?.positions;
+    const names = new Map();
+    for (const slot of Array.isArray(positions) ? positions : []) {
+      const playerId = recordId(slot?.player?.id);
+      const { firstName, lastName } = slot?.player?.metadata ?? {};
+      const name = [firstName, lastName].filter(value => typeof value === "string" && value.trim()).join(" ").trim();
+      if (playerId && name) names.set(playerId, name);
+    }
+    const players = rows.flatMap(row => {
+      const playerId = recordId(row?.playerId);
+      const seconds = number(row?.time);
+      const chances = number(row?.chancesCreated);
+      return playerId && seconds > 0 && chances !== null && chances >= 0
+        ? [{ id: playerId, name: names.get(playerId) ?? "", seconds, chances }] : [];
+    });
+    return { shots: reportTotal(rows, "shots"), xG: reportTotal(rows, "xG"), players };
+  });
+  const [home, away] = sides;
+  if (!home && !away) throw new Error("PlayMFL has no report for this match.");
+  return { home, away };
 }
 
 export function hasScoutMatchStats(team, rival) {
