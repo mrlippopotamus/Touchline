@@ -5,7 +5,7 @@ const formationVariants = {
   att: "attack", attacking: "attack", def: "defend", defense: "defend",
   defence: "defend", defensive: "defend",
 };
-const ratings = value => Number.isFinite(value) && value > 0 && value <= 99;
+const ratings = value => Number.isFinite(value) && value > 0 && value <= 100;
 
 export function scoutMatrixClub(clubId, squadId) {
   return CLUBS.find(club => club.mflClubId === clubId && (!squadId || club.mflSquadId === squadId)) ?? null;

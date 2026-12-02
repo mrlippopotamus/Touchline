@@ -27,7 +27,7 @@ const clubSections = { results: "Results", schedule: "Upcoming matches", squad: 
 const numberFormat = new Intl.NumberFormat();
 const xgFormat = new Intl.NumberFormat(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const percentFormat = new Intl.NumberFormat(undefined, { style: "percent" });
-const priceFormat = new Intl.NumberFormat(undefined, { style: "currency", currency: "USD" });
+const priceFormat = new Intl.NumberFormat(undefined, { style: "currency", currency: "USD", currencyDisplay: "narrowSymbol" });
 const listingTime = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
 const dateFormat = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
 const kickoffDate = new Intl.DateTimeFormat(undefined, { weekday: "short", day: "numeric", month: "short", year: "numeric" });
@@ -37,6 +37,14 @@ const escapeChars = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'"
 const resources = new Map();
 const filters = new Map();
 const gainFields = [{ key: "overall", title: "Overall", short: "OVR" }, ...ATTRIBUTES];
+const playerRarityTiers = [
+  { minimum: 95, name: "Ultimate" },
+  { minimum: 85, name: "Legendary" },
+  { minimum: 75, name: "Rare" },
+  { minimum: 65, name: "Uncommon" },
+  { minimum: 55, name: "Limited" },
+  { minimum: 0, name: "Common" },
+];
 const scoutingPeriods = [["24H", "Last 24 hours"], ["WEEK", "Last 7 days"], ["MONTH", "Last 30 days"], ["ALL", "All time"]];
 const scoutingDefaults = { position: "", interval: "MONTH", field: "overall", minimum: "" };
 const scouting = { draft: { ...scoutingDefaults }, search: null, order: null, filterError: "" };
@@ -251,10 +259,16 @@ function positions(person) {
   ).join("")}</span>`;
 }
 
-function rating(value, label = "") {
+function rating(value) {
   if (value === null) return "—";
   const tier = value >= 85 ? "elite" : value >= 75 ? "high" : "";
-  return `<span class="rating ${tier}">${showNumber(value)}${label}</span>`;
+  return `<span class="rating ${tier}">${showNumber(value)}</span>`;
+}
+
+function playerOvr(value, showLabel = false) {
+  if (!Number.isFinite(value) || value < 0 || value > 100) return "—";
+  const tier = playerRarityTiers.find(({ minimum }) => value >= minimum);
+  return `<span class="rating player-ovr ovr-${tier.name.toLowerCase()}" title="${tier.name} rarity">${showNumber(value)}${showLabel ? " OVR" : ""}</span>`;
 }
 
 function playerName(person) {
@@ -323,7 +337,7 @@ function playerList(players, scope, title, emptyMessage) {
           ${attrs.map(({ short, title }) => `<th class="stat-col desktop-col" scope="col" title="${title}">${short}</th>`).join("")}
         </tr></thead>
         <tbody>${visible.map(person => `<tr>
-          <td>${playerName(person)}</td><td>${positions(person)}</td><td class="stat-col">${showNumber(person.age)}</td><td class="stat-col">${rating(person.overall)}</td>
+          <td>${playerName(person)}</td><td>${positions(person)}</td><td class="stat-col">${showNumber(person.age)}</td><td class="stat-col">${playerOvr(person.overall)}</td>
           ${attrs.map(({ key }) => `<td class="stat-col desktop-col attribute-number">${showNumber(person.attributes[key])}</td>`).join("")}
         </tr>`).join("")}</tbody>
       </table></div>
@@ -343,7 +357,7 @@ function renderPlayers() {
   return hero + `<div class="metric-grid" aria-label="Player pool summary">
     ${metric("Players owned", showNumber(roster.length), "groups")}
     ${metric("Average OVR", average, "bar_chart")}
-    ${metric("Highest OVR", showNumber(best?.overall), "military_tech", best?.name)}
+    ${metric("Highest OVR", playerOvr(best?.overall), "military_tech", best?.name)}
   </div>` + playerList(roster, "players", "Player pool", "This wallet has no players listed by MFL.");
 }
 
@@ -531,7 +545,7 @@ function scoutingTable(rows, field) {
         <button id="scouting-sort-${column.key}" class="column-sort-button" type="button" data-action="scouting-sort" data-field="${column.key}"
           aria-label="Sort by ${column.title} ${column.remoteField ? "across results" : "on this page"}">${column.short}</button><span class="column-sort-indicator" aria-hidden="true"></span></th>`).join("")}</tr></thead>
       <tbody>${sortScoutingRows(rows).map(({ person, changes }) => `<tr><td>${playerName(person)}</td><td>${positions(person)}</td>
-        <td class="stat-col">${showNumber(person.age)}</td><td class="stat-col">${rating(person.overall)}</td>
+        <td class="stat-col">${showNumber(person.age)}</td><td class="stat-col">${playerOvr(person.overall)}</td>
         ${ATTRIBUTES.map(({ key }) => `<td class="stat-col attribute-number">${showNumber(person.attributes[key])}</td>`).join("")}
         ${changesColumns.map(({ change }) => `<td class="stat-col">${showGain(getGain(changes, change))}</td>`).join("")}
       </tr>`).join("")}</tbody>
@@ -719,7 +733,7 @@ function renderProgression() {
           <th scope="col" class="stat-col">Δ ${activeField.short}</th>
           ${columns.map(field => `<th scope="col" class="stat-col desktop-col" title="${field.title} change">Δ ${field.short}</th>`).join("")}
         </tr></thead>
-        <tbody>${visible.map(({ person, changes }) => `<tr><td>${playerName(person)}</td><td class="stat-col">${rating(person.overall)}</td>
+        <tbody>${visible.map(({ person, changes }) => `<tr><td>${playerName(person)}</td><td class="stat-col">${playerOvr(person.overall)}</td>
           <td class="stat-col">${showGain(getGain(changes, state.field))}</td>
           ${columns.map(({ key }) => `<td class="stat-col desktop-col">${showGain(getGain(changes, key))}</td>`).join("")}
         </tr>`).join("")}</tbody>
@@ -944,7 +958,7 @@ function scoutStartingXI(rows) {
         <tbody>${lineup.map(person => `<tr><th scope="row"><span class="scout-slot">${person.index + 1}</span>
           <a class="inline-link" href="#/players/${person.id}">${esc(person.name)}</a></th>
           <td>${esc(slots.get(person.index)?.position || person.position || "—")}</td>
-          <td class="stat-col">${showNumber(person.overall)}</td><td class="stat-col">${starts.get(person.id)}</td></tr>`).join("")}</tbody></table>
+          <td class="stat-col">${playerOvr(person.overall)}</td><td class="stat-col">${starts.get(person.id)}</td></tr>`).join("")}</tbody></table>
       </div>
     </div></section>`;
 }
@@ -967,7 +981,7 @@ function scoutPlanPlayers(plan) {
     <h5>Squad matchups</h5>
     <p class="heading-meta">Your current ratings against their XI at kickoff on ${formatDate(plan.opponent.date)}${plan.opponent.fromMeeting ? " · Head-to-head" : ""}.</p>
     ${plan.weaknesses.length ? `<p class="scout-plan-weakness">Lowest-rated outfield starters in their last XI
-      <strong>${plan.weaknesses.map(person => `${esc(person.name)} · ${esc(person.position)} · ${showNumber(person.overall)} OVR`).join(" / ")}</strong></p>` : ""}
+      <strong>${plan.weaknesses.map(person => `${esc(person.name)} · ${esc(person.position)} · ${playerOvr(person.overall, true)}`).join(" / ")}</strong></p>` : ""}
     ${best ? `<p class="scout-plan-edge"><strong>${esc(best.channel)}</strong> is your clearest ${best.metric.toLowerCase()} edge.
       ${esc(best.starter.player.name)} is ${showNumber(best.gap)} points ahead of ${esc(best.rival.name)}.</p>` : ""}
     ${plan.matchups.length ? `<div class="table-scroll" tabindex="0" role="region" aria-label="Squad matchup comparison">
@@ -976,9 +990,9 @@ function scoutPlanPlayers(plan) {
       <tbody>${plan.matchups.map(item => `<tr>
         <th scope="row">${esc(item.channel)}</th>
         <td><a class="inline-link" href="#/players/${esc(item.starter.player.id)}">${esc(item.starter.player.name)}</a>
-          <small>${esc(item.starter.position)} · ${esc(item.metric)} ${showNumber(item.ours)}</small></td>
+          <small>${esc(item.starter.position)} · ${item.metric === "OVR" ? playerOvr(item.ours, true) : `${esc(item.metric)} ${showNumber(item.ours)}`}</small></td>
         <td><a class="inline-link" href="#/players/${esc(item.rival.id)}">${esc(item.rival.name)}</a>
-          <small>${esc(item.rival.position)} · ${esc(item.metric)} ${showNumber(item.theirs)}${Number.isFinite(item.rival.attributes?.defense) ? " · DEF " + showNumber(item.rival.attributes.defense) : ""}</small></td>
+          <small>${esc(item.rival.position)} · ${item.metric === "OVR" ? playerOvr(item.theirs, true) : `${esc(item.metric)} ${showNumber(item.theirs)}`}${Number.isFinite(item.rival.attributes?.defense) ? " · DEF " + showNumber(item.rival.attributes.defense) : ""}</small></td>
         <td class="stat-col">${showGain(item.gap)}</td></tr>`).join("")}</tbody></table></div>` :
       '<p class="scout-status">There aren’t enough recorded positions and ratings for a direct player matchup.</p>'}
   </div>`;
@@ -990,7 +1004,7 @@ function scoutPlanLineup(lineup) {
     <summary>Suggested starters · ${esc(formationLabel(lineup.code))}</summary>
     <ul class="scout-plan-lineup">${lineup.starters.map(slot => `<li><span>${esc(slot.position)}</span>
       ${slot.player ? `<a class="inline-link" href="#/players/${esc(slot.player.id)}">${esc(slot.player.name)}</a>
-        <strong class="number">${showNumber(slot.player.overall)} OVR</strong>` : "<span>Unfilled</span>"}</li>`).join("")}</ul></details>`;
+        ${playerOvr(slot.player.overall, true)}` : "<span>Unfilled</span>"}</li>`).join("")}</ul></details>`;
 }
 
 function scoutMatchPlan(match, ownSide, clubId, recentRows, meetingEntry, dependencies) {
@@ -1272,7 +1286,7 @@ function profileHero(person) {
   return `<section class="hero profile-hero has-portrait">
     <div class="hero-content">
       <h1>${esc(person.name)}</h1>
-      <div class="profile-meta">${rating(person.overall, " OVR")}${positions(person)}
+      <div class="profile-meta">${playerOvr(person.overall, true)}${positions(person)}
         ${label ? `<span>${esc(label)}</span>` : ""}<span class="wallet-id">#${person.id}</span>
         <a class="text-button hero-link" href="https://app.playmfl.com/players/${person.id}" target="_blank" rel="noopener noreferrer">View on PlayMFL</a>
         <a class="text-button hero-link" href="#/marketplace/${person.id}">Listing prices</a>
@@ -1316,7 +1330,8 @@ function ovrPoints(events) {
 function describeEvent(event) {
   const stats = gainFields.flatMap(field => {
     const value = number(event.values[field.key]);
-    return value === null ? [] : [field.short + " " + value];
+    if (value === null) return [];
+    return [field.key === "overall" ? playerOvr(value, true) : `${esc(field.short)} ${showNumber(value)}`];
   });
   const age = number(event.values.age);
   if (age !== null && event.reason !== "INITIAL") stats.push("Age " + age);
@@ -1339,7 +1354,7 @@ function historyPanel(entry) {
       <ol>${[...history].reverse().map(event => `<li>
         <time datetime="${new Date(event.date).toISOString()}">${formatDate(event.date)}</time>
         <span>${esc(event.reason === "INITIAL" ? "Entered MFL" : readable(event.reason) || "Update")}</span>
-        <strong>${esc(describeEvent(event))}</strong>
+        <strong>${describeEvent(event)}</strong>
       </li>`).join("")}</ol>
     </details>`;
   }
@@ -1398,7 +1413,7 @@ function renderPlayer(id) {
   return top + profileHero(person) +
     (detail.status === "error" ? `<div class="panel section-gap">${loadError(detail, "Updated profile couldn't be loaded")}</div>` : "") +
     `<div class="metric-grid" aria-label="Player career summary">
-      ${metric("Current OVR", showNumber(person.overall), "stars")}
+      ${metric("Current OVR", playerOvr(person.overall), "stars")}
       ${metric("Recorded OVR change", showGain(improvement), "trending_up")}
       ${metric("Seasons in MFL", showNumber(seasons), "calendar_month")}
     </div>
@@ -1546,7 +1561,7 @@ function renderLatestListings() {
       ${listings.map(listing => {
         const { profile, current } = listing;
         return `<tr>
-          <th scope="row">${playerName(profile)}</th><td>${positions(profile)}</td><td class="stat-col">${rating(profile.overall)}</td>
+          <th scope="row">${playerName(profile)}</th><td>${positions(profile)}</td><td class="stat-col">${playerOvr(profile.overall)}</td>
           <td>${progression.status === "loading" ? '<span class="muted">Checking…</span>' : marketplaceGrowth(progression.value?.[profile.id])}</td>
           <td><a class="inline-link number" href="#/marketplace/${profile.id}" title="View listing price history">${esc(priceFormat.format(current.price))}</a></td>
           <td id="${marketplaceHistoryId(listing)}">${marketplacePreviousPrice(listing)}</td>

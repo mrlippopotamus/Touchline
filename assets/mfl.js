@@ -509,7 +509,7 @@ function kickoffOverall(players, id) {
   // The second entry of each match snapshot is OVR at kickoff. Formation metadata can reflect later upgrades.
   const snapshot = players?.[id];
   const ovr = Array.isArray(snapshot) ? number(snapshot[1]) : null;
-  return ovr !== null && ovr > 0 && ovr <= 99 ? ovr : null;
+  return ovr !== null && ovr > 0 && ovr <= 100 ? ovr : null;
 }
 
 function kickoffAttributes(players, id) {
