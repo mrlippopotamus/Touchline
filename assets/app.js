@@ -6,6 +6,8 @@ import {
   opponentStandings, player, playerListing, previousListingPage, readable,
   recentProgressionSources, scoutingBatch, walletClubs, walletPlayers, walletProgression,
 } from "./mfl.js";
+import { readFormationMatrix } from "./matrix-data.js";
+import { buildMatchPlan, scoutMatrixClub } from "./scout-plan.js";
 import { connectWallet, disconnectWallet, watchWallet } from "./wallet.js";
 
 const main = document.querySelector("#main");
@@ -802,9 +804,9 @@ function scoutRows(matches, reports) {
     const outcome = goalsFor > goalsAgainst ? "Win" : goalsFor < goalsAgainst ? "Loss" : "Draw";
     const report = reports?.get(match.id);
     return {
-      date: match.date, opponent: match[other].name, home: match.side === "home", goalsFor, goalsAgainst, outcome,
+      id: match.id, date: match.date, opponent: match[other].name, home: match.side === "home", goalsFor, goalsAgainst, outcome,
       competition: match.competition, status: match.status,
-      team: report?.[match.side], rival: report?.[other],
+      team: report?.[match.side], rival: report?.[other], engineVersion: report?.engineVersion,
     };
   });
 }
@@ -836,14 +838,13 @@ function scoutReportStatus(rows, reports, { includeOpponentOvr = false } = {}) {
   return "";
 }
 
-function headToHeadPanel(fixture, ownSide) {
+function headToHeadPanel(fixture, ownSide, entry) {
   const heading = "<h4>Head-to-head</h4>";
   let body;
-  if (!fixture.home.squadId || !fixture.away.squadId) {
+  if (!entry) {
     body = '<p class="scout-status">PlayMFL hasn’t confirmed both squads for this fixture.</p>';
   } else {
-    const key = "scout-meetings:" + fixture.id + ":" + ownSide + ":" + (fixture.date ?? "");
-    const entry = resource(key, () => headToHeadMatches(fixture, ownSide), clubMatchRefreshMs);
+    const key = entry.key;
     if (entry.status === "loading") body = loading("Loading head-to-head matches", 1);
     else if (entry.status === "error") body = loadError(entry, "Previous meetings couldn't be loaded");
     else if (!entry.value.length) body = '<p class="scout-status">PlayMFL shows no previous meetings between these squads.</p>';
@@ -953,7 +954,90 @@ function scoutSummary(rows, standing) {
   </div>`;
 }
 
-function fixtureScouting(match, opponent, ownSide) {
+function scoutPlanPlayers(plan) {
+  if (!plan.opponent) return '<p class="scout-status">An opponent starting XI is unavailable for these matches.</p>';
+  const best = plan.matchups.reduce((edge, item) => item.gap > 0 && (!edge || item.gap > edge.gap) ? item : edge, null);
+  return `<div class="scout-plan-matchups">
+    <h5>Squad matchups</h5>
+    <p class="heading-meta">Your current ratings against their XI at kickoff on ${formatDate(plan.opponent.date)}${plan.opponent.fromMeeting ? " · Head-to-head" : ""}.</p>
+    ${plan.weaknesses.length ? `<p class="scout-plan-weakness">Lowest-rated outfield starters in their last XI
+      <strong>${plan.weaknesses.map(person => `${esc(person.name)} · ${esc(person.position)} · ${showNumber(person.overall)} OVR`).join(" / ")}</strong></p>` : ""}
+    ${best ? `<p class="scout-plan-edge"><strong>${esc(best.channel)}</strong> is your clearest ${best.metric.toLowerCase()} edge.
+      ${esc(best.starter.player.name)} is ${showNumber(best.gap)} points ahead of ${esc(best.rival.name)}.</p>` : ""}
+    ${plan.matchups.length ? `<div class="table-scroll" tabindex="0" role="region" aria-label="Squad matchup comparison">
+      <table class="data-table scout-match-table"><thead><tr><th scope="col">Area</th><th scope="col">Your player</th>
+        <th scope="col">Opponent</th><th scope="col" class="stat-col">Rating gap</th></tr></thead>
+      <tbody>${plan.matchups.map(item => `<tr>
+        <th scope="row">${esc(item.channel)}</th>
+        <td><a class="inline-link" href="#/players/${esc(item.starter.player.id)}">${esc(item.starter.player.name)}</a>
+          <small>${esc(item.starter.position)} · ${esc(item.metric)} ${showNumber(item.ours)}</small></td>
+        <td><a class="inline-link" href="#/players/${esc(item.rival.id)}">${esc(item.rival.name)}</a>
+          <small>${esc(item.rival.position)} · ${esc(item.metric)} ${showNumber(item.theirs)}${Number.isFinite(item.rival.attributes?.defense) ? " · DEF " + showNumber(item.rival.attributes.defense) : ""}</small></td>
+        <td class="stat-col">${showGain(item.gap)}</td></tr>`).join("")}</tbody></table></div>` :
+      '<p class="scout-status">There aren’t enough recorded positions and ratings for a direct player matchup.</p>'}
+  </div>`;
+}
+
+function scoutPlanLineup(lineup) {
+  if (!lineup?.count) return "";
+  return `<details class="scout-plan-method">
+    <summary>Suggested starters · ${esc(formationLabel(lineup.code))}</summary>
+    <ul class="scout-plan-lineup">${lineup.starters.map(slot => `<li><span>${esc(slot.position)}</span>
+      ${slot.player ? `<a class="inline-link" href="#/players/${esc(slot.player.id)}">${esc(slot.player.name)}</a>
+        <strong class="number">${showNumber(slot.player.overall)} OVR</strong>` : "<span>Unfilled</span>"}</li>`).join("")}</ul></details>`;
+}
+
+function scoutMatchPlan(match, ownSide, clubId, recentRows, meetingEntry, dependencies) {
+  const club = scoutMatrixClub(clubId, match[ownSide].squadId);
+  const squad = resource("club-roster:" + clubId, () => clubPlayers(clubId), clubMatchRefreshMs);
+  const formations = resource("formation-positions", formationPositions);
+  const saved = club ? resource("scout-matrix-history", readFormationMatrix, clubMatchRefreshMs) : null;
+  const meetings = (meetingEntry?.value ?? []).slice(0, scoutMatchCount);
+  const reports = scoutReports(meetings);
+  const panel = content => `<section class="scout-section scout-plan"><h4>Match plan</h4>${content}</section>`;
+  if ([squad, formations, saved, meetingEntry, reports, ...dependencies].some(entry => entry?.status === "loading")) {
+    return panel('<p class="scout-status" role="status">Checking formation history and squad fit…</p>');
+  }
+  if (squad.status === "error") return panel(loadError(squad, "Squad couldn't be loaded"));
+  if (formations.status === "error") return panel(loadError(formations, "Formation positions couldn't be loaded"));
+  const plan = buildMatchPlan({
+    definitions: formations.value, squad: squad.value, matrixClub: club, matrixRows: saved?.value ?? [],
+    recent: recentRows, meetings: scoutRows(meetings, reports?.value), kickoff: match.date,
+  });
+  const current = plan.lineup;
+  const outlook = plan.outlook;
+  const evidence = saved?.status === "error"
+    ? `<p class="scout-status">Formation Matrix couldn’t be loaded. <button class="text-button" type="button" data-action="retry" data-key="${saved.key}">Retry matrix history</button></p>`
+    : club && plan.matrixCount
+      ? `<p class="heading-meta">Matrix history · ${plan.matrixCount} matches${plan.engine ? " · Engine " + esc(plan.engine) : ""}</p>`
+      : `<p class="heading-meta">No saved matrix matches for this squad. <a class="inline-link" href="./results/#matrix">Open Counter matrix</a></p>`;
+  return panel(`<div class="scout-plan-overview">
+    <div><span>${plan.pick ? "Suggested formation" : "Squad fit"}</span>
+      <strong>${current?.count ? esc(formationLabel(current.code)) : "—"}</strong>
+      <small>${current?.count === 11 ? showNumber(current.total) + " XI OVR" : (current?.count ?? 0) + " of 11 listed positions filled"}</small></div>
+    <div><span>Opponent’s most-used formation</span>
+      <strong>${outlook.best ? esc(formationLabel(outlook.best.code)) : "—"}</strong>
+      <small>${outlook.best ? outlook.best.count + " of " + outlook.count + " recorded · " + outlook.source : "Formation evidence unavailable"}</small></div>
+  </div>
+  ${evidence}
+  ${plan.pick ? `<div class="table-scroll" tabindex="0" role="region" aria-label="Formation recommendation evidence">
+    <table class="data-table scout-match-table"><thead><tr><th scope="col">Formation</th><th scope="col" class="stat-col">Matrix matches</th>
+      <th scope="col" class="stat-col">Head-to-head</th><th scope="col" class="stat-col">Opponent recent</th><th scope="col" class="stat-col">XI OVR</th>
+      <th scope="col" class="stat-col">xG score</th></tr></thead><tbody>${plan.candidates.map(candidate => `<tr>
+        <th scope="row">${esc(formationLabel(candidate.code))}
+          <small>${candidate.matching} ${candidate.matching === 1 ? "match" : "matches"} against their observed shapes</small></th>
+        <td class="stat-col">${candidate.counts.matrix}</td><td class="stat-col">${candidate.counts.meetings}</td>
+        <td class="stat-col">${candidate.counts.recent}</td><td class="stat-col">${showNumber(candidate.total)}</td>
+        <td class="stat-col">${scoutXg(candidate.score)}</td></tr>`).join("")}</tbody></table></div>` :
+      `<p class="scout-status">${plan.evidenceCount ? "The formations with match evidence need players in positions your squad can’t currently cover." :
+        "There isn’t enough match evidence for a formation recommendation yet."}</p>`}
+  ${scoutPlanPlayers(plan)}
+  ${scoutPlanLineup(current)}
+  ${plan.pick ? `<details class="scout-plan-method"><summary>How the formation is picked</summary>
+    <p>The xG score uses the Matrix’s starting XI OVR adjustment where ratings are available. It favours direct meetings and formations they use often, gives less weight to known older engines, and discounts small samples. Each linked PlayMFL match counts once. Starters come from your current squad’s listed positions.</p></details>` : ""}`);
+}
+
+function fixtureScouting(match, opponent, ownSide, clubId) {
   if (!opponent?.squadId) return notice("Opponent scouting unavailable", "MFL has yet to confirm the opponent squad.");
   const historyKey = "scout-history:" + opponent.squadId;
   const history = resource(historyKey, () => opponentRecentMatches(opponent.squadId), clubMatchRefreshMs);
@@ -963,15 +1047,20 @@ function fixtureScouting(match, opponent, ownSide) {
   const standingsError = standings?.status === "error" ? `<p class="scout-status">Standings are unavailable.
     <button class="text-button" type="button" data-action="retry" data-key="${standings.key}">Retry standings</button></p>` : "";
   const heading = `<h3>${esc(opponent.name)}</h3>`;
-  const meetings = headToHeadPanel(match, ownSide);
-  if (history.status === "loading") return heading + meetings + loading("Loading opponent history", 2);
-  if (history.status === "error") return heading + meetings + loadError(history, "Opponent history couldn't be loaded");
-  const recent = history.value.filter(previous => previous.id !== match.id && (!match.date || previous.date < match.date)).slice(0, scoutMatchCount);
-  if (!recent.length) return heading + scoutSummary([], standing) + standingsError + meetings +
-    notice("No recent competitive matches", "MFL has no completed competitive matches for this squad before kickoff.");
+  const previousMeetings = match.home.squadId && match.away.squadId ? resource(
+    "scout-meetings:" + match.id + ":" + ownSide + ":" + (match.date ?? ""),
+    () => headToHeadMatches(match, ownSide), clubMatchRefreshMs,
+  ) : null;
+  const meetings = headToHeadPanel(match, ownSide, previousMeetings);
+  const recent = (history.value ?? []).filter(previous => previous.id !== match.id && (!match.date || previous.date < match.date)).slice(0, scoutMatchCount);
   const reports = scoutReports(recent);
   const rows = scoutRows(recent, reports?.value);
-  return heading + scoutSummary(rows, standing) + standingsError + meetings +
+  const plan = scoutMatchPlan(match, ownSide, clubId, rows, previousMeetings, [history, reports]);
+  if (history.status === "loading") return heading + plan + meetings + loading("Loading opponent history", 2);
+  if (history.status === "error") return heading + plan + meetings + loadError(history, "Opponent history couldn't be loaded");
+  if (!recent.length) return heading + scoutSummary([], standing) + standingsError + plan + meetings +
+    notice("No recent competitive matches", "MFL has no completed competitive matches for this squad before kickoff.");
+  return heading + scoutSummary(rows, standing) + standingsError + plan + meetings +
     `<section class="scout-section"><h4>Recent competitive matches</h4>
       ${scoutMatchTable(rows, "opponent-recent-matches", "Opponent recent matches")}
       ${scoutReportStatus(rows, reports)}</section>` +
@@ -992,7 +1081,7 @@ function clubMatchCard(match, clubId, upcoming, squadIds, expanded) {
       aria-expanded="${expanded}" aria-controls="scout-panel-${match.id}">
       <span>Opponent scouting${opponent?.club ? ` <span class="scout-opponent-name">· ${esc(opponent.name)}</span>` : ""}</span>${icon("expand_more")}
     </button>
-    <div class="scout-content" id="scout-panel-${match.id}"${expanded ? "" : " hidden"}>${expanded ? fixtureScouting(match, opponent, ownSide) : ""}</div>
+    <div class="scout-content" id="scout-panel-${match.id}"${expanded ? "" : " hidden"}>${expanded ? fixtureScouting(match, opponent, ownSide, clubId) : ""}</div>
   </div>` : "";
   return `<li class="club-match-card${upcoming ? " is-fixture" : ""}">
     <div class="club-match-meta">

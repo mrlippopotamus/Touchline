@@ -471,6 +471,17 @@ function kickoffOverall(players, id) {
   return ovr !== null && ovr > 0 && ovr <= 99 ? ovr : null;
 }
 
+function kickoffAttributes(players, id) {
+  const snapshot = players?.[id];
+  if (!Array.isArray(snapshot)) return {};
+  // PlayMFL's kickoff tuple places DEF, DRI, PAC, PAS, PHY, SHO and GK after OVR.
+  const keys = ["defense", "dribbling", "pace", "passing", "physical", "shooting", "goalkeeping"];
+  return Object.fromEntries(keys.map((key, index) => {
+    const value = number(snapshot[index + 2]);
+    return [key, value !== null && value >= 0 && value <= 99 ? value : null];
+  }));
+}
+
 function startingOverall(formation, players) {
   const positions = Array.isArray(formation?.positions) ? formation.positions : [];
   const starters = new Map();
@@ -493,6 +504,7 @@ function startingLineup(formation, players, rows) {
     starters.set(slot.index, {
       index: slot.index, id, name: [firstName, lastName].filter(Boolean).join(" ") || "Player " + id,
       overall: kickoffOverall(players, id), position: roles.get(id) || "",
+      attributes: kickoffAttributes(players, id),
     });
   }
   return [...starters.values()].sort((a, b) => a.index - b.index);

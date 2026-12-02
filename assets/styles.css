@@ -425,6 +425,23 @@ input::placeholder, textarea::placeholder { color: var(--soft); }
 .scout-section .table-scroll { border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
 .scout-match-table tbody th { min-width: 125px; white-space: normal; overflow-wrap: anywhere; }
 .scout-match-table small { display: block; margin-top: 2px; color: var(--muted); font-size: .76rem; font-weight: 500; }
+.scout-plan { gap: 11px; padding: 13px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); }
+.scout-plan-overview { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); gap: 8px; }
+.scout-plan-overview > div { display: grid; gap: 3px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 9px; background: var(--panel-inset); }
+.scout-plan-overview span, .scout-plan-overview small, .scout-plan-method p { color: var(--muted); font-size: .83rem; }
+.scout-plan-overview strong { font: 800 1.25rem var(--display); }
+.scout-plan-overview > div:first-child strong, .scout-plan-edge strong { color: var(--lime-text); }
+.scout-plan-matchups { display: grid; gap: 6px; }
+.scout-plan-matchups h5 { margin: 0; font: 800 .98rem var(--display); }
+.scout-plan-edge, .scout-plan-weakness { color: var(--ink); font-size: .86rem; }
+.scout-plan-weakness strong { display: block; margin-top: 2px; }
+.scout-plan-method { border-top: 1px solid var(--line); padding-top: 7px; }
+.scout-plan-method summary { cursor: pointer; color: var(--lime-text); font-size: .86rem; font-weight: 700; }
+.scout-plan-method p { margin-top: 7px; }
+.scout-plan-lineup { list-style: none; display: grid; gap: 4px 12px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr)); margin: 7px 0 0; padding: 0; }
+.scout-plan-lineup li { display: flex; align-items: baseline; gap: 7px; min-width: 0; font-size: .83rem; }
+.scout-plan-lineup li span:first-child { flex: none; width: 2.5rem; color: var(--muted); }
+.scout-plan-lineup strong { white-space: nowrap; }
 .scout-formation-list { list-style: none; margin: 0; padding: 0; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
 .scout-formation-list li { display: flex; align-items: baseline; gap: 5px 12px; flex-wrap: wrap; padding: 8px 11px; font-size: .85rem; }
 .scout-formation-list li + li { border-top: 1px solid var(--line); }
