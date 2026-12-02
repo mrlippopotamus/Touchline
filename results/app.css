@@ -109,11 +109,13 @@
 .table-scroll.tall .data-table thead th { position: sticky; top: 0; z-index: 1; }
 .matches-table tbody th { min-width: 11rem; max-width: 18rem; white-space: normal; overflow-wrap: anywhere; }
 .results-page .data-table .text-button { font-size: inherit; text-align: left; }
-.review-summary-table th small { display: block; margin-top: 2px; color: var(--muted); font-size: .8rem; font-weight: 500; }
-.review-summary-table tbody th { white-space: normal; }
-.review-summary-table td { font-weight: 650; }
-.review-summary-table td small { font-weight: 500; }
+:is(.review-summary-table, .review-context-table) th small { display: block; margin-top: 2px; color: var(--muted); font-size: .8rem; font-weight: 500; }
+:is(.review-summary-table, .review-context-table) tbody th { white-space: normal; }
+:is(.review-summary-table, .review-context-table) td { font-weight: 650; }
+:is(.review-summary-table, .review-context-table) td small { font-weight: 500; }
+.review-context-table .review-metric-group th { background: var(--panel-inset); border-top: 1px solid var(--line); color: var(--muted); font-size: .8rem; }
 .review-match-table td, .review-match-table th { white-space: nowrap; }
+.results-page .review-match-table td .review-red-card { color: var(--danger); font-weight: 700; }
 .review-player-heading { padding: 13px 19px; border-top: 1px solid var(--line); }
 .review-player-heading h3 { font-size: 1rem; font-weight: 800; }
 .review-player-table tbody th { white-space: normal; }

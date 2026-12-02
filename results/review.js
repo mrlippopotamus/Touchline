@@ -11,6 +11,13 @@ const ovrBands = {
   ahead: difference => difference > 40,
   behind: difference => difference < -40,
 };
+const percent = new Intl.NumberFormat("en-GB", {
+  style: "percent", minimumFractionDigits: 1, maximumFractionDigits: 1,
+});
+const teamAverageFields = [
+  "passes", "passesAccurate", "crosses", "clearances", "defensiveDuelsWon",
+  "dribbledPast", "foulsCommitted", "yellowCards",
+];
 
 export function selectMatchReview(model, filters) {
   const competitive = model.rows.filter(row => (!row.status || row.status === "ENDED") && isAllowedMflCompetition(row.competition));
@@ -41,6 +48,68 @@ function teamsInReview(row, reports) {
   return row.venue === "Home" ? [report?.home, report?.away] : [report?.away, report?.home];
 }
 
+function pairedReports(pairs, fields) {
+  return pairs.filter(pair => pair.every(team =>
+    fields.every(field => Number.isFinite(team?.[field]) && team[field] >= 0)));
+}
+
+function teamTotal(pairs, side, field) {
+  return pairs.reduce((sum, pair) => sum + pair[side][field], 0);
+}
+
+function averagePerMatch(pairs, field) {
+  const included = pairedReports(pairs, [field]);
+  const count = included.length;
+  return { count, values: [0, 1].map(side => count ? teamTotal(included, side, field) / count : null) };
+}
+
+function completionRate(pairs, attempts, completed) {
+  const included = pairedReports(pairs, [attempts, completed])
+    .filter(pair => pair.every(team => team[completed] <= team[attempts]));
+  const values = [0, 1].map(side => {
+    const totalAttempts = teamTotal(included, side, attempts);
+    return totalAttempts ? teamTotal(included, side, completed) / totalAttempts : null;
+  });
+  return { count: included.length, values };
+}
+
+function matchContext(pairs) {
+  const averages = Object.fromEntries(teamAverageFields.map(field => [field, averagePerMatch(pairs, field)]));
+  const possession = pairedReports(pairs, ["passes"]).flatMap(([own, opponent]) => {
+    const total = own.passes + opponent.passes;
+    return total ? [own.passes / total] : [];
+  });
+  const ownPossession = possession.length ? possession.reduce((sum, share) => sum + share, 0) / possession.length : null;
+  const cardReports = pairedReports(pairs, ["redCards"]);
+  return {
+    ...averages,
+    possession: { count: possession.length, values: ownPossession === null ? [] : [ownPossession, 1 - ownPossession] },
+    passCompletion: completionRate(pairs, "passes", "passesAccurate"),
+    crossCompletion: completionRate(pairs, "crosses", "crossesAccurate"),
+    redCards: { count: cardReports.length, values: [0, 1].map(side => cardReports.filter(pair => pair[side].redCards > 0).length) },
+  };
+}
+
+function compareGoalMinutes(first, second) {
+  return first.minute - second.minute || first.added - second.added;
+}
+
+function matchTiming(rows, pairs) {
+  const timing = { count: 0, lateGoals: [0, 0], scoredFirst: { W: 0, D: 0, L: 0 }, concededFirst: { W: 0, D: 0, L: 0 } };
+  for (const [index, row] of rows.entries()) {
+    const [own, opponent] = pairs[index].map(team => team?.goalMinutes);
+    if (!Array.isArray(own) || !Array.isArray(opponent) || own.length !== row.gf || opponent.length !== row.ga) continue;
+    timing.count++;
+    timing.lateGoals[0] += own.filter(goal => goal.minute >= 75).length;
+    timing.lateGoals[1] += opponent.filter(goal => goal.minute >= 75).length;
+    const [firstFor] = [...own].sort(compareGoalMinutes);
+    const [firstAgainst] = [...opponent].sort(compareGoalMinutes);
+    if (firstFor && (!firstAgainst || compareGoalMinutes(firstFor, firstAgainst) < 0)) timing.scoredFirst[row.result]++;
+    else if (firstAgainst && (!firstFor || compareGoalMinutes(firstFor, firstAgainst) > 0)) timing.concededFirst[row.result]++;
+  }
+  return timing;
+}
+
 function median(values) {
   if (!values.length) return null;
   const sorted = [...values].sort((first, second) => first - second);
@@ -50,23 +119,13 @@ function median(values) {
 
 function summarizeReview(rows, reports) {
   const summary = summarize(rows);
-  let shotMatches = 0;
-  let shotsFor = 0;
-  let shotsAgainst = 0;
-  let shotXgFor = 0;
-  let shotXgAgainst = 0;
-  let finishing = 0;
+  const teams = rows.map(row => teamsInReview(row, reports));
+  const shotReports = pairedReports(teams, ["shots", "xG"]);
+  const shotsFor = teamTotal(shotReports, 0, "shots");
+  const shotsAgainst = teamTotal(shotReports, 1, "shots");
+  const finishing = rows.reduce((sum, row) => sum + (row.gf - row.xgFor), 0);
   const players = new Map();
-  for (const row of rows) {
-    finishing += row.gf - row.xgFor;
-    const [own, opponent] = teamsInReview(row, reports);
-    if ([own?.shots, own?.xG, opponent?.shots, opponent?.xG].every(value => Number.isFinite(value) && value >= 0)) {
-      shotMatches++;
-      shotsFor += own.shots;
-      shotsAgainst += opponent.shots;
-      shotXgFor += own.xG;
-      shotXgAgainst += opponent.xG;
-    }
+  for (const [own] of teams) {
     for (const stats of own?.players ?? []) {
       if (!players.has(stats.id)) players.set(stats.id, { id: stats.id, name: "", seconds: 0, chances: 0 });
       const player = players.get(stats.id);
@@ -77,12 +136,14 @@ function summarizeReview(rows, reports) {
   }
   return {
     ...summary,
-    shotMatches, shotsFor, shotsAgainst,
-    qualityFor: shotsFor ? shotXgFor / shotsFor : null,
-    qualityAgainst: shotsAgainst ? shotXgAgainst / shotsAgainst : null,
+    shotMatches: shotReports.length, shotsFor, shotsAgainst,
+    qualityFor: shotsFor ? teamTotal(shotReports, 0, "xG") / shotsFor : null,
+    qualityAgainst: shotsAgainst ? teamTotal(shotReports, 1, "xG") / shotsAgainst : null,
     finishing: rows.length ? finishing / rows.length : null,
     medianAdjusted: median(rows.map(row => row.adjusted)),
     players: [...players.values()].map(player => ({ ...player, per90: 5400 * player.chances / player.seconds })),
+    context: matchContext(teams),
+    timing: matchTiming(rows, teams),
   };
 }
 
@@ -113,9 +174,43 @@ function numberPair(first, second) {
   return format(first) + " / " + format(second);
 }
 
+function record(wins, draws, losses) {
+  return wins + draws + losses ? `${wins} W · ${draws} D · ${losses} L` : "—";
+}
+
+function withCoverage(value, count, total) {
+  return count > 0 && count < total ? value + `<small>${count} of ${total} matches</small>` : value;
+}
+
+function contextMetric(stats, field, formatter = format) {
+  const { count, values } = stats.context[field];
+  if (!count) return "—";
+  const value = values.map(number => number === null ? "—" : formatter(number)).join(" / ");
+  return withCoverage(value, count, stats.count);
+}
+
+function timingRecord(stats, field) {
+  const { W, D, L } = stats.timing[field];
+  return withCoverage(record(W, D, L), stats.timing.count, stats.count);
+}
+
+function comparisonTable(groups, sections, label, shotSummary = false) {
+  return `<div class="table-scroll" tabindex="0" role="region" aria-label="${label}">
+    <table class="data-table ${shotSummary ? "review-summary-table" : "review-context-table"}">
+      <thead><tr><th scope="col">Metric</th>${groups.map(({ version, stats }) => `<th scope="col">
+        ${escape(reviewHeading(version))}<small>${stats.count} ${stats.count === 1 ? "match" : "matches"}${shotSummary ? ` · ${stats.shotMatches} with shot data` : ""}</small></th>`).join("")}</tr></thead>
+      ${sections.map(([heading, metrics]) => `<tbody>
+        ${heading ? `<tr class="review-metric-group"><th scope="rowgroup" colspan="${groups.length + 1}">${heading}</th></tr>` : ""}
+        ${metrics.map(([title, value]) => `<tr><th scope="row">${title}</th>
+          ${groups.map(({ stats }) => `<td>${value(stats)}</td>`).join("")}</tr>`).join("")}
+      </tbody>`).join("")}
+    </table>
+  </div>`;
+}
+
 function reviewSummary(groups, status) {
   const metrics = [
-    ["Record", stats => stats.count ? `${stats.wins} W · ${stats.draws} D · ${stats.losses} L` : "—"],
+    ["Record", stats => record(stats.wins, stats.draws, stats.losses)],
     ["xG per match, for / against", stats => stats.count ? numberPair(stats.xgFor, stats.xgAgainst) : "—"],
     ["Shots per match, for / against", stats => !stats.shotMatches ? "—" :
       numberPair(stats.shotsFor / stats.shotMatches, stats.shotsAgainst / stats.shotMatches)
@@ -124,20 +219,53 @@ function reviewSummary(groups, status) {
     ["Goals minus xG per match", stats => format(stats.finishing, true)],
     ["Median OVR-adjusted xG", stats => format(stats.medianAdjusted, true)],
     ["Average OVR-adjusted xG", stats => format(stats.count ? stats.adjusted : null, true)],
+    ["Pass completion, us / opponent", stats => contextMetric(stats, "passCompletion", value => percent.format(value))],
+    ["Clearances per match, us / opponent", stats => contextMetric(stats, "clearances")],
+    ["Matches with red cards, us / opponent", stats => contextMetric(stats, "redCards", String)],
   ];
   return `<section class="panel section-gap" aria-labelledby="review-summary-title">
-    <div class="panel-heading"><div><h2 id="review-summary-title">Chance creation and defence</h2>
+    <div class="panel-heading"><div><h2 id="review-summary-title">Match comparison</h2>
       <p class="heading-meta" role="status">${status.text}</p></div>
       ${status.retry ? '<button type="button" class="button" data-action="review-retry">Retry reports</button>' : ""}</div>
-    <div class="table-scroll" tabindex="0" role="region" aria-label="Match review summary">
-      <table class="data-table review-summary-table">
-        <thead><tr><th scope="col">Metric</th>${groups.map(({ version, stats }) => `<th scope="col">
-          ${escape(reviewHeading(version))}<small>${stats.count} ${stats.count === 1 ? "match" : "matches"} · ${stats.shotMatches} with shot data</small></th>`).join("")}</tr></thead>
-        <tbody>${metrics.map(([label, value]) => `<tr><th scope="row">${label}</th>
-          ${groups.map(({ stats }) => `<td>${value(stats)}</td>`).join("")}</tr>`).join("")}</tbody>
-      </table>
-    </div>
+    ${comparisonTable(groups, [["", metrics]], "Match review summary", true)}
   </section>`;
+}
+
+function reviewContext(groups) {
+  const sections = [
+    ["Passing and wide play", [
+      ["Estimated possession", stats => contextMetric(stats, "possession", value => percent.format(value))],
+      ["Passes attempted per match", stats => contextMetric(stats, "passes")],
+      ["Passes completed per match", stats => contextMetric(stats, "passesAccurate")],
+      ["Crosses attempted per match", stats => contextMetric(stats, "crosses")],
+      ["Cross completion", stats => contextMetric(stats, "crossCompletion", value => percent.format(value))],
+    ]],
+    ["Defending and discipline", [
+      ["Defensive duels won per match", stats => contextMetric(stats, "defensiveDuelsWon")],
+      ["Times dribbled past per match", stats => contextMetric(stats, "dribbledPast")],
+      ["Fouls committed per match", stats => contextMetric(stats, "foulsCommitted")],
+      ["Yellow cards per match", stats => contextMetric(stats, "yellowCards")],
+    ]],
+    ["Match timing", [
+      ["Record after scoring first", stats => timingRecord(stats, "scoredFirst")],
+      ["Record after conceding first", stats => timingRecord(stats, "concededFirst")],
+      ["Goals from 75′", stats => stats.timing.count
+        ? withCoverage(stats.timing.lateGoals.join(" / "), stats.timing.count, stats.count) : "—"],
+    ]],
+  ];
+  return `<section class="panel section-gap" aria-labelledby="review-context-title">
+    <div class="panel-heading"><div><h2 id="review-context-title">Match context</h2>
+      <p class="heading-meta">Each pair shows your club’s figure followed by its opponents’.</p></div></div>
+    ${comparisonTable(groups, sections, "Match context by engine")}
+  </section>`;
+}
+
+function redCardFlag(own, opponent) {
+  const ours = own?.redCards > 0;
+  const theirs = opponent?.redCards > 0;
+  if (!ours && !theirs) return "";
+  const label = ours && theirs ? "Red cards · both teams" : ours ? "Red card · your club" : "Red card · opponent";
+  return `<small class="review-red-card">${label}</small>`;
 }
 
 function recentReview(group, reports) {
@@ -151,7 +279,7 @@ function recentReview(group, reports) {
         return `<tr><td>${displayDate(row.date)}<small>${escape(row.competition)}</small></td>
           <th scope="row"><button class="text-button" data-action="match" data-id="${row.id}">${escape(row.opponent)}</button>
             <small>${row.venue}${group.version ? "" : " · " + escape(engineLabel(row.engineVersion))}</small></th>
-          <td>${resultBadge(row.result)} <b>${row.gf}–${row.ga}</b></td>
+          <td>${resultBadge(row.result)} <b>${row.gf}–${row.ga}</b>${redCardFlag(own, opponent)}</td>
           <td>${escape(row.ourFormation)}<small>vs ${escape(row.oppFormation)}</small></td>
           <td>${format(row.ovrDiff, true)}</td><td>${numberPair(row.xgFor, row.xgAgainst)}</td>
           <td>${own?.shots ?? "—"} / ${opponent?.shots ?? "—"}</td></tr>`;
@@ -188,7 +316,7 @@ export function matchReviewView(selection, filters, reports) {
       failures ? `${failures} PlayMFL ${failures === 1 ? "report could" : "reports could"} not be loaded.` : escape(filters.club),
     retry: !pending && failures > 0,
   };
-  return controls + reviewSummary(groups, status) + groups.map((group, index) => `<section class="panel section-gap" aria-labelledby="review-games-${index}">
+  return controls + reviewSummary(groups, status) + reviewContext(groups) + groups.map((group, index) => `<section class="panel section-gap" aria-labelledby="review-games-${index}">
     <div class="panel-heading"><div><h2 id="review-games-${index}">${escape(reviewHeading(group.version))}</h2>
       <p class="heading-meta">Recent matches</p></div></div>
     ${recentReview(group, reports)}
@@ -198,6 +326,8 @@ export function matchReviewView(selection, filters, reports) {
     <summary>How Match Review is calculated</summary>
     <p><b>xG per shot</b> divides total xG by total shots. The shot figures use matches with both sides’ xG and shot counts.</p>
     <p><b>Goals minus xG</b> uses the saved matches in the review. The average and median adjusted xG use the same OVR model for both engines when comparing them.</p>
+    <p><b>Completion rates</b> divide total completions by total attempts. Estimated possession averages the share of passes in each match. Team comparisons use matches with figures for both sides.</p>
+    <p><b>Goal timing</b> uses matches where the goal times account for the saved score. First-goal records use matches with a clear scoring order. The 75′ totals include stoppage time.</p>
     <p><b>Chances per 90</b> uses reported chances and playing time for each player in the selected matches.</p>
   </details>`;
 }
