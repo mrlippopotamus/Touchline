@@ -504,9 +504,9 @@ function reportTotal(rows, field) {
   return values.includes(null) ? null : values.reduce((total, value) => total + value, 0);
 }
 
-function matchReportSources(id, signal) {
+function matchReportSources(id, signal, detailParams = { withFormations: true }) {
   const path = "/matches/" + id;
-  return Promise.allSettled([get(path, { withFormations: true }, signal), get(path + "/report", undefined, signal)]);
+  return Promise.allSettled([get(path, detailParams, signal), get(path + "/report", undefined, signal)]);
 }
 
 export async function clubMatchStats(id, includeLineups = false) {
@@ -539,13 +539,63 @@ export async function clubMatchStats(id, includeLineups = false) {
   };
 }
 
+const reviewReportFields = [
+  "shots", "xG", "passes", "passesAccurate", "crosses", "crossesAccurate",
+  "clearances", "defensiveDuelsWon", "dribbledPast", "foulsCommitted", "yellowCards", "redCards",
+];
+
+function goalMinute(value) {
+  const time = String(value ?? "").trim().match(/^(\d{1,3})(?:\s*\+\s*(\d{1,2}))?['′]?$/u);
+  return time ? { minute: Number(time[1]), added: Number(time[2] ?? 0) } : null;
+}
+
+function reportGoalMinutes(rows) {
+  const minutes = [];
+  for (const row of rows) {
+    const goals = number(row?.goals);
+    if (!Number.isInteger(goals) || goals < 0 || number(row?.ownGoals) > 0) return null;
+    if (!goals) continue;
+    const times = String(row.goalsTimes ?? "").split(",").map(goalMinute);
+    if (times.length !== goals || times.some(time => time === null)) return null;
+    minutes.push(...times);
+  }
+  return minutes;
+}
+
+function scorerGoalMinutes(match, teams) {
+  if (!Array.isArray(match?.scorers)) return null;
+  const minutes = { home: [], away: [] };
+  for (const scorer of match.scorers) {
+    if (!Object.hasOwn(minutes, scorer?.side) || !Array.isArray(scorer.goals)) return null;
+    for (const goal of scorer.goals) {
+      const time = goalMinute(goal?.time);
+      if (!time) return null;
+      let creditedSide = scorer.side;
+      if (goal.isOwnGoal) {
+        const id = recordId(scorer.player?.id);
+        const playerSides = id ? Object.keys(teams).filter(side =>
+          teams[side].some(row => recordId(row?.playerId) === id)) : [];
+        if (playerSides.length !== 1) return null;
+        creditedSide = playerSides[0] === "home" ? "away" : "home";
+      }
+      minutes[creditedSide].push(time);
+    }
+  }
+  return minutes.home.length === number(match.homeScore) && minutes.away.length === number(match.awayScore)
+    ? minutes : null;
+}
+
 export async function matchReviewReport(id, signal) {
-  const [detail, report] = await matchReportSources(id, signal);
+  const [detail, report] = await matchReportSources(id, signal, { withFormations: true, withScorers: true });
   if (report.status === "rejected") throw report.reason;
   const match = detail.value?.match ?? detail.value;
-  const sides = ["home", "away"].map(side => {
+  const teams = Object.fromEntries(["home", "away"].map(side => {
     const rows = report.value?.[side]?.playersStats;
-    if (!Array.isArray(rows) || !rows.length) return null;
+    return [side, Array.isArray(rows) ? rows : []];
+  }));
+  const goalMinutes = scorerGoalMinutes(match, teams);
+  const sides = Object.entries(teams).map(([side, rows]) => {
+    if (!rows.length) return null;
     const positions = match?.[side + "Formation"]?.positions;
     const names = new Map();
     for (const slot of Array.isArray(positions) ? positions : []) {
@@ -561,7 +611,8 @@ export async function matchReviewReport(id, signal) {
       return playerId && seconds > 0 && chances !== null && chances >= 0
         ? [{ id: playerId, name: names.get(playerId) ?? "", seconds, chances }] : [];
     });
-    return { shots: reportTotal(rows, "shots"), xG: reportTotal(rows, "xG"), players };
+    const totals = Object.fromEntries(reviewReportFields.map(field => [field, reportTotal(rows, field)]));
+    return { ...totals, goalMinutes: goalMinutes?.[side] ?? reportGoalMinutes(rows), players };
   });
   const [home, away] = sides;
   if (!home && !away) throw new Error("PlayMFL has no report for this match.");
