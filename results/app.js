@@ -1,7 +1,9 @@
 import { DEFAULT_OPPOSITION, DEFAULT_PRIOR, analyse, analyseMatch, engineModel, pairKey, summarize } from "./analysis.js";
+import { matchReviewReport } from "../assets/mfl.js";
 import { FIELDS, TEMPLATE, fromFile, fromPaste, review } from "./import.js";
 import { latestMflFinals, reportedMflEngine, reportedMflStats } from "./live.js";
 import { CLUBS, IMPORT_SIZE, LIVE_REFRESH_MS, engineKey, engineLabel, hasMatchAnalysis, orderedEngines, selectedEngines } from "./matches.js";
+import { matchReviewView, reviewDefaults, selectMatchReview } from "./review.js";
 import { beginMflRefresh, clearSavedMatches, importMatches, readMatches, readSyncStatus, removeSavedMatch, saveEngineVersions, saveMflRefresh, saveMflStats } from "./browser-store.js";
 import { MATCH_HEADERS, clubOptions, confidence, displayDate, escape, format, matchCells, matchesView, matchupsView, matrixView, pickerView, resultBadge, select } from "./views.js";
 
@@ -17,17 +19,20 @@ syncButton.after(engineStatus);
 const checkTime = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
 const engineRequestDelay = 1100;
 const engineRetryDelay = 60_000;
-const views = { matrix: matrixView, picker: pickerView, matchups: matchupsView, matches: matchesView };
+const views = { matrix: matrixView, picker: pickerView, matchups: matchupsView, matches: matchesView, review: renderMatchReview };
 const state = {
   club: CLUBS[0].name, metric: "performance", matrixOpponent: "",
   matrixEngines: "latest", matrixEngineOrder: "newest",
   matchupsMetric: "results", matchupsFormation: "",
   matchesClub: "", competition: "", matchesVenue: "", matchesEngines: null, query: "", matchPair: null, page: 0,
   picker: { club: CLUBS[0].name, opponent: DEFAULT_OPPOSITION, ownOvr: 750, opponentOvr: 750, venue: "Either", prior: DEFAULT_PRIOR },
+  review: { ...reviewDefaults },
 };
 
 let matches = [];
 let model = analyse(matches);
+const reviewReports = new Map();
+let reviewLoad;
 let ready = false;
 let busy = false;
 let syncing = false;
@@ -47,8 +52,50 @@ function currentView() {
   return Object.hasOwn(views, hash) ? hash : "matrix";
 }
 
+function cancelReviewReports() {
+  reviewLoad?.controller.abort();
+  reviewLoad = null;
+}
+
+async function loadReviewReports(ids, request) {
+  const { signal } = request.controller;
+  for (const [index, id] of ids.entries()) {
+    try {
+      const report = await matchReviewReport(id, signal);
+      if (signal.aborted) return;
+      reviewReports.set(id, { report });
+    } catch (error) {
+      if (signal.aborted) return;
+      reviewReports.set(id, { error: true });
+      if (error.status === 429) {
+        for (const delayedId of ids.slice(index + 1)) reviewReports.set(delayedId, { error: true });
+        break;
+      }
+    }
+  }
+  if (reviewLoad !== request) return;
+  reviewLoad = null;
+  const active = document.activeElement;
+  render(app.contains(active) ? active.name : "");
+}
+
+function renderMatchReview() {
+  const selection = selectMatchReview(model, state.review);
+  const key = selection.reportIds.join(",");
+  if (reviewLoad?.key !== key) {
+    cancelReviewReports();
+    const missing = selection.reportIds.filter(id => !reviewReports.has(id));
+    if (missing.length) {
+      reviewLoad = { key, controller: new AbortController() };
+      void loadReviewReports(missing, reviewLoad);
+    }
+  }
+  return matchReviewView(selection, state.review, reviewReports);
+}
+
 function render(focusName, focusValue) {
   const view = currentView();
+  if (view !== "review") cancelReviewReports();
   for (const link of document.querySelectorAll("#nav a")) {
     if (link.dataset.view === view) {
       link.setAttribute("aria-current", "page");
@@ -366,6 +413,8 @@ async function clearMatches(resetAt) {
     window.clearTimeout(engineRetryTimer);
     showEngineStatus();
     unavailableEngines.clear();
+    cancelReviewReports();
+    reviewReports.clear();
     matches = [];
     state.page = 0;
     state.matchPair = null;
@@ -557,8 +606,20 @@ document.addEventListener("click", event => {
     case "sync": void refreshFromMfl(true); break;
     case "close": dialog.close(); break;
     case "retry": start(); break;
+    case "review-retry":
+      for (const [id, entry] of reviewReports) {
+        if (entry.error) reviewReports.delete(id);
+      }
+      render();
+      break;
     case "cell": pairDetails(button.dataset); break;
     case "match": {
+      if (currentView() === "review") {
+        const detail = selectMatchReview(model, state.review).groups.flatMap(group => group.rows)
+          .find(match => match.id === Number(id));
+        if (detail) matchDetails(detail);
+        break;
+      }
       const engines = currentView() === "matches" ? state.matchesEngines : activePair?.engines;
       const detail = engines && row ? engineModel(model, engines).rows.find(match => match.id === row.id) : row;
       if (detail) matchDetails(detail);
@@ -623,6 +684,12 @@ document.addEventListener("change", event => {
   } else if (regularFields.has(name)) {
     state[name] = value;
     state.page = 0;
+    render(name);
+  } else if (name?.startsWith("review-") && Object.hasOwn(state.review, name.slice(7))) {
+    const setting = name.slice(7);
+    state.review[setting] = value;
+    if (setting === "club") state.review.formation = "";
+    if (setting === "engine") state.review.compare = "";
     render(name);
   } else if (pickerFields.has(name)) {
     const key = name === "pickerClub" ? "club" : name;
