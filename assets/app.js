@@ -8,7 +8,7 @@ import {
 } from "./mfl.js";
 import { readFormationMatrix } from "./matrix-data.js";
 import { buildMatchPlan } from "./scout-plan.js";
-import { connectWallet, disconnectWallet, watchWallet } from "./wallet.js";
+import { connectWallet, disconnectWallet, recordWalletLookup, watchWallet } from "./wallet.js";
 
 const main = document.querySelector("#main");
 const walletDialog = document.querySelector("#wallet-dialog");
@@ -89,6 +89,7 @@ function chooseWallet(address, mode) {
 function getRoute() {
   const [section, id, view, ...extra] = window.location.hash.replace(/^#\/?/, "").split("/");
   if (!section || section === "home") return { section: "home" };
+  if (section === "database" || section === "scouting") return { section: "database" };
   if (section === "marketplace" || section === "prices") {
     return { section: "marketplace", id: !view && !extra.length ? listingPlayerId(id) : "" };
   }
@@ -97,7 +98,7 @@ function getRoute() {
     const clubView = !view || view === "roster" ? "squad" : view;
     if (section === "clubs" && Object.hasOwn(clubSections, clubView)) return { section, id, view: clubView };
   }
-  if (section === "clubs" || section === "progression" || section === "scouting") return { section };
+  if (section === "agency" || section === "clubs" || section === "progression") return { section };
   return { section: "players" };
 }
 
@@ -181,11 +182,22 @@ function homeToolLink(title, description, href, mark) {
   </a>`;
 }
 
+function agencyTiles() {
+  return `${homeToolLink("Players", "Ratings, career history and match stats.", "#/players", icon("groups"))}
+    ${homeToolLink("Clubs", "Owned and staff clubs, fixtures and opponent scouting.", "#/clubs", icon("shield"))}
+    ${homeToolLink("Progression", "Rating gains from matches, training and more.", "#/progression", icon("show_chart"))}`;
+}
+
+function renderAgency() {
+  return pageHero("Agency", "Explore your wallet’s players, clubs and progression.") +
+    `<section class="home-wallet-grid section-gap" aria-label="Agency tools">${agencyTiles()}</section>`;
+}
+
 function renderHome() {
   const actions = wallet.mode === "sample"
     ? `<button id="home-wallet-button" class="button primary" type="button" data-action="wallet">Choose a wallet</button>
-       <a class="button" href="#/players">Browse sample players</a>`
-    : `<a class="button primary" href="#/players">View wallet players</a>
+       <a class="button" href="#/agency">Browse sample agency</a>`
+    : `<a class="button primary" href="#/agency">Open Agency</a>
        <a class="button" href="#/clubs">View wallet clubs</a>`;
   return `<section class="hero home-hero" aria-labelledby="home-title">
     <div class="hero-content">
@@ -199,17 +211,13 @@ function renderHome() {
       <h2 id="home-wallet-title">Wallet tools</h2>
       ${walletPill()}
     </div>
-    <div class="home-wallet-grid">
-      ${homeToolLink("Players", "Ratings, career history and match stats.", "#/players", icon("groups"))}
-      ${homeToolLink("Clubs", "Owned and staff clubs, fixtures and opponent scouting.", "#/clubs", icon("shield"))}
-      ${homeToolLink("Progression", "Rating gains from matches, training and more.", "#/progression", icon("show_chart"))}
-    </div>
+    <div class="home-wallet-grid">${agencyTiles()}</div>
   </section>
   <section class="home-section" aria-labelledby="home-explore-title">
     <div class="home-section-heading"><h2 id="home-explore-title">Explore PlayMFL</h2></div>
     <div class="home-explore-grid">
       <div class="home-explore-links">
-        ${homeToolLink("Scouting", "Find players by position, ratings and progression.", "#/scouting", icon("search"))}
+        ${homeToolLink("Database", "Find players by position, ratings and progression.", "#/database", icon("search"))}
         ${homeToolLink("Results", "Review matches and compare formations by engine version.", "./results/#matches", icon("sports_soccer"))}
       </div>
       <section class="home-prices" aria-label="Listing price lookup">
@@ -469,17 +477,17 @@ async function fillScoutingPage(search) {
       const slots = SCOUTING_PAGE_SIZE - page.rows.length;
       page.rows.push(...matches.slice(0, slots));
       search.carry.push(...matches.slice(slots));
-      if (getRoute().section !== "scouting") break;
+      if (getRoute().section !== "database") break;
     }
     if (!search.more && !page.rows.length && search.page > 0) {
       search.pages.pop();
       search.page--;
     }
   } catch (error) {
-    if (!request.signal.aborted) page.error = error.message || "MFL scouting couldn’t be loaded.";
+    if (!request.signal.aborted) page.error = error.message || "The MFL player database couldn’t be loaded.";
   } finally {
     search.request = null;
-    if (scouting.search === search && getRoute().section === "scouting") render(true);
+    if (scouting.search === search && getRoute().section === "database") render(true);
   }
 }
 
@@ -503,7 +511,7 @@ function scoutingSelect(name, label, options) {
 }
 
 function scoutingFilters() {
-  return `<form class="panel scouting-filters section-gap" id="scouting-filters" aria-label="Scouting filters">
+  return `<form class="panel scouting-filters section-gap" id="scouting-filters" aria-label="Database filters">
     <div class="scouting-filter-grid">
       ${SCOUTING_RANGES.slice(0, 2).map(scoutingRange).join("")}
       ${scoutingSelect("position", "Position", [["", "All positions"], ...POSITIONS.map(pos => [pos, pos])])}
@@ -544,7 +552,7 @@ function scoutingTable(rows, field) {
   const columns = scoutingColumns(field);
   const changesColumns = columns.filter(column => column.change);
   const order = scouting.order;
-  return `<div class="table-scroll scouting-table-scroll" tabindex="0" aria-label="Scouting player results">
+  return `<div class="table-scroll scouting-table-scroll" tabindex="0" aria-label="Player database results">
     <table class="data-table scouting-table">
       <caption class="visually-hidden">Players and rating changes in the selected period</caption>
       <thead><tr>${columns.map((column, index) => `<th scope="col"${index > 1 ? ' class="stat-col"' : ""}${column.key === order?.key ? ` aria-sort="${order.direction}"` : ""}>
@@ -558,7 +566,7 @@ function scoutingTable(rows, field) {
     </table></div>`;
 }
 
-function renderScouting() {
+function renderDatabase() {
   if (!scouting.search) startScoutingSearch();
   const search = scouting.search;
   const { rows, error } = search.pages[search.page];
@@ -570,12 +578,12 @@ function renderScouting() {
   const status = busy ? "Checking players and their progression…" : error || (canContinue ? `${showNumber(search.checked)} players checked so far.` : "");
   const order = scouting.order;
   const table = rows.length || busy ? scoutingTable(rows, search.criteria.field) : "";
-  const body = table + (busy && !rows.length ? loading("Loading scouting results") :
-    !table && !status ? notice("No matching players", "Try changing the scouting filters.", { symbol: "search" }) : "");
+  const body = table + (busy && !rows.length ? loading("Loading database results") :
+    !table && !status ? notice("No matching players", "Try changing the filters.", { symbol: "search" }) : "");
 
-  return pageHero("Player scouting", "Search MFL’s player database and compare rating changes.", false) + scoutingFilters() +
+  return pageHero("Database", "Search PlayMFL players and compare rating changes.", false) + scoutingFilters() +
     `<section class="panel" id="scouting-results" tabindex="-1" aria-labelledby="scouting-results-title" aria-busy="${busy}">
-      <div class="panel-heading"><div><h2 id="scouting-results-title">Scouting results</h2>
+      <div class="panel-heading"><div><h2 id="scouting-results-title">Database results</h2>
         <p class="heading-meta" role="status">${rows.length ? `${showNumber(rows.length)} ${rows.length === 1 ? "player" : "players"} · ` : ""}${period}</p></div>
         ${order ? `<p class="heading-meta" role="status">${order.title} · ${order.remoteField ? "All results" : "This page"}</p>` : ""}</div>
       ${body}
@@ -1710,9 +1718,10 @@ function render(preserveFocus = false) {
   }
   let view;
   if (page.section === "home") view = renderHome();
+  else if (page.section === "agency") view = renderAgency();
   else if (page.section === "clubs") view = page.id ? renderClub(page.id, page.view) : renderClubs();
   else if (page.section === "progression") view = renderProgression();
-  else if (page.section === "scouting") view = renderScouting();
+  else if (page.section === "database") view = renderDatabase();
   else if (page.section === "marketplace") view = renderMarketplace(page.id);
   else view = page.id ? renderPlayer(page.id) : renderPlayers();
   chartObserver?.disconnect();
@@ -2031,6 +2040,7 @@ document.getElementById("wallet-form").addEventListener("submit", event => {
     walletInput.focus();
     return;
   }
+  void recordWalletLookup(address);
   chooseWallet(address, address === connectedAddress ? "connected" : "manual");
 });
 walletInput.addEventListener("input", () => showWalletError(""));
