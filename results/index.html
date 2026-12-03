@@ -8,6 +8,7 @@
   <title>Results · Touchline</title>
   <link rel="icon" href="../assets/touchline.png" type="image/png">
   <script src="../assets/theme.js"></script>
+  <script defer src="../assets/navigation.js"></script>
   <link rel="stylesheet" href="../assets/styles.css">
   <link rel="stylesheet" href="app.css">
   <script type="module" src="app.js"></script>
@@ -21,11 +22,19 @@
         <span>Touchline<small>MFL Wallet Explorer</small></span>
       </a>
       <nav class="main-nav" aria-label="Main navigation">
-        <a href="../#/players" data-nav="players"><span class="icon" aria-hidden="true">groups</span>Players</a>
-        <a href="../#/scouting" data-nav="scouting"><span class="icon" aria-hidden="true">search</span>Scouting</a>
+        <div class="agency-nav">
+          <a href="../#/agency" data-nav="agency"><span class="icon" aria-hidden="true">groups</span>Agency</a>
+          <button class="agency-toggle" type="button" aria-label="Agency sections" aria-expanded="false" aria-controls="agency-menu">
+            <span class="icon" aria-hidden="true">expand_more</span>
+          </button>
+          <ul class="agency-menu" id="agency-menu" aria-label="Agency sections" hidden>
+            <li><a href="../#/players" data-nav="players"><span class="icon" aria-hidden="true">groups</span>Players</a></li>
+            <li><a href="../#/clubs" data-nav="clubs"><span class="icon" aria-hidden="true">shield</span>Clubs</a></li>
+            <li><a href="../#/progression" data-nav="progression"><span class="icon" aria-hidden="true">show_chart</span>Progression</a></li>
+          </ul>
+        </div>
+        <a href="../#/database" data-nav="database"><span class="icon" aria-hidden="true">search</span>Database</a>
         <a href="../#/marketplace" data-nav="marketplace"><span class="nav-price-symbol" aria-hidden="true">$</span>Marketplace</a>
-        <a href="../#/clubs" data-nav="clubs"><span class="icon" aria-hidden="true">shield</span>Clubs</a>
-        <a href="../#/progression" data-nav="progression"><span class="icon" aria-hidden="true">show_chart</span>Progression</a>
         <a href="./#matches" aria-current="page"><span class="icon" aria-hidden="true">sports_soccer</span>Results</a>
       </nav>
       <div class="header-utilities">
