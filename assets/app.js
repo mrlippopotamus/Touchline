@@ -1,7 +1,7 @@
 import {
-  ATTRIBUTES, MARKETPLACE_LISTING_LIMIT, MATCH_PAGE_SIZE, POSITIONS, SCOUTING_PAGE_SIZE, SCOUTING_RANGES, SCOUTING_SEASONS, club, clubPlayers,
+  ATTRIBUTES, MARKETPLACE_LISTING_LIMIT, MATCH_PAGE_SIZE, POSITIONS, SCOUTING_PAGE_SIZE, SCOUTING_PRICE, SCOUTING_RANGES, SCOUTING_SEASONS, club, clubPlayers,
   clubHistoryPage, clubMatches, clubMatchStats, clubPlayerGains, clubProgressionHistories, clubTrainingCoaches,
-  experienceHistory, formationPositions, hasScoutMatchStats, hasSeasonBounds, headToHeadMatches, initialPlayerAge,
+  experienceHistory, formationPositions, hasPriceBounds, hasScoutMatchStats, hasSeasonBounds, headToHeadMatches, initialPlayerAge,
   matchPage, matchesScoutingGain, matchesSeasonBounds, normaliseAddress, number,
   comparableAskingPrices, latestPlayerListings, lowestPreviousListing, opponentMatchReports, opponentRecentMatches,
   opponentStandings, player, playerListing, playerProgressions, previousListingPage, readable,
@@ -51,9 +51,10 @@ const playerRarityTiers = [
   { minimum: 0, name: "Common" },
 ];
 const scoutingPeriods = [["24H", "Last 24 hours"], ["WEEK", "Last 7 days"], ["MONTH", "Last 30 days"], ["ALL", "All time"]];
-const scoutingDefaults = { position: "", interval: "MONTH", field: "overall", minimum: "", seasonsMin: "", seasonsMax: "" };
+const scoutingDefaults = { position: "", interval: "MONTH", field: "overall", minimum: "", seasonsMin: "", seasonsMax: "", priceMin: "", priceMax: "" };
 const seasonCountHelp = "Players first released this season show 0. Other counts use the player's starting age and include the current season for active players.";
 const scouting = { draft: { ...scoutingDefaults }, search: null, order: null, filterError: "" };
+const scoutingPriceCache = new Map();
 const priceLookup = { draft: null, error: "" };
 const listingStatusLabels = { CANCELED: "Withdrawn", EXPIRED: "Expired", MISSING_PLAYER: "Removed" };
 const marketplaceFeedKey = "marketplace-listings";
@@ -65,7 +66,7 @@ const scoutingRatingColumns = SCOUTING_RANGES.map(field => ({ ...field, remoteFi
 const scoutingPlayerColumns = [
   { key: "name", short: "Player", title: "Player surname", remoteField: "lastName" },
   { key: "position", short: "Position", title: "Primary position" },
-  ...scoutingRatingColumns.slice(0, 2), SCOUTING_SEASONS, ...scoutingRatingColumns.slice(2),
+  ...scoutingRatingColumns.slice(0, 2), SCOUTING_PRICE, SCOUTING_SEASONS, ...scoutingRatingColumns.slice(2),
 ];
 let walletAddress = restoreWalletAddress();
 let chartObserver;
@@ -459,14 +460,18 @@ function getGain(changes, field) {
 
 function startScoutingSearch(criteria = scouting.draft) {
   scouting.search?.request?.abort();
-  stopScoutingSeasonRead(scouting.search);
+  stopScoutingReads(scouting.search);
   clearTimeout(scouting.search?.retryTimer);
   if (scouting.order?.change && scouting.order.change !== "overall" && scouting.order.change !== criteria.field) scouting.order = null;
   const order = scouting.order;
-  const ranked = Boolean(order?.change || order?.key === "seasons" || (order?.key === "position" && criteria.position));
+  const priceFiltered = hasPriceBounds(criteria);
+  // MFL's listings feed supports sorting by ratings and price. Surname uses the local index.
+  const ranked = Boolean(order?.change || order?.key === "seasons" || (order?.key === "position" && criteria.position)
+    || (order?.key === "name" && priceFiltered));
   const search = {
     criteria: { ...criteria }, order, ranked, seen: new Set(), pages: [{ rows: [], error: "" }], page: 0,
     cursor: "", more: true, carry: [], checked: 0, request: null,
+    listingRankId: ranked && priceFiltered ? crypto.randomUUID() : null,
   };
   scouting.search = search;
   if (ranked) void loadRankedPlayers(search);
@@ -483,7 +488,7 @@ async function loadRankedPlayers(search) {
   try {
     if (withSeasons) search.rolloverAt ??= await currentMflRollover();
     request.signal.throwIfAborted();
-    search.scan = await startRanking(search.criteria, withSeasons ? search.rolloverAt : null);
+    search.scan = await startRanking(search.criteria, withSeasons ? search.rolloverAt : null, search.listingRankId);
     while (!search.scan.done) {
       if (request.signal.aborted || getRoute().section !== "database" || document.hidden) break;
       const batch = await scoutingBatch(search.criteria, search.scan.cursor, request.signal, null, !search.scan.cursor);
@@ -591,15 +596,15 @@ async function fillScoutingPage(search) {
   }
 }
 
-function scoutingNumber(name, label, placeholder, min = 0) {
-  return `<input id="scouting-${name}" name="${name}" type="number" min="${min}" step="1" inputmode="numeric" aria-label="${label}"
+function scoutingNumber(name, label, placeholder, min = 0, step = 1) {
+  return `<input id="scouting-${name}" name="${name}" type="number" min="${min}" step="${step}" inputmode="${step === 1 ? "numeric" : "decimal"}" aria-label="${label}"
     placeholder="${placeholder}" value="${esc(scouting.draft[name])}">`;
 }
 
-function scoutingRange({ key, title, min = 0 }) {
+function scoutingRange({ key, title, min = 0, step = 1 }) {
   const label = key === "overall" ? title : title.toLowerCase();
   return `<fieldset class="scouting-range"${key === "seasons" ? ' title="' + esc(seasonCountHelp) + '"' : ""}><legend>${title}</legend><div>
-    ${scoutingNumber(key + "Min", "Minimum " + label, "Min", min)}${scoutingNumber(key + "Max", "Maximum " + label, "Max", min)}
+    ${scoutingNumber(key + "Min", "Minimum " + label, "Min", min, step)}${scoutingNumber(key + "Max", "Maximum " + label, "Max", min, step)}
   </div></fieldset>`;
 }
 
@@ -614,6 +619,7 @@ function scoutingFilters() {
   return `<form class="panel scouting-filters section-gap" id="scouting-filters" aria-label="Database filters">
     <div class="scouting-filter-grid">
       ${SCOUTING_RANGES.slice(0, 2).map(scoutingRange).join("")}
+      ${scoutingRange(SCOUTING_PRICE)}
       ${scoutingRange(SCOUTING_SEASONS)}
       ${scoutingSelect("position", "Position", [["", "All positions"], ...POSITIONS.map(pos => [pos, pos])])}
       ${scoutingSelect("interval", "Progression period", scoutingPeriods)}
@@ -636,15 +642,20 @@ function scoutingColumns(field) {
   return [...scoutingPlayerColumns, ...changes];
 }
 
-function stopScoutingSeasonRead(search) {
-  search?.seasonRead?.controller.abort();
-  if (search) search.seasonRead = null;
+function stopScoutingRead(search, key) {
+  search?.[key]?.controller.abort();
+  if (search) search[key] = null;
+}
+
+function stopScoutingReads(search) {
+  stopScoutingRead(search, "seasonRead");
+  stopScoutingRead(search, "priceRead");
 }
 
 function scoutingSeasonStatus(search, rows) {
   if (rows.every(row => row.seasons !== undefined)) return "";
   if (search.seasonRead?.rows !== rows) {
-    stopScoutingSeasonRead(search);
+    stopScoutingRead(search, "seasonRead");
     const read = { rows, controller: new AbortController(), error: "" };
     search.seasonRead = read;
     const { signal } = read.controller;
@@ -665,6 +676,59 @@ function scoutingSeasonStatus(search, rows) {
     ${error ? '<button class="button" type="button" data-action="retry-scouting-seasons">Retry seasons</button>' : ""}</div>`;
 }
 
+function scoutingAskingPrice({ person, askingPrice }) {
+  if (askingPrice !== undefined) return askingPrice;
+  const cached = scoutingPriceCache.get(person.id);
+  if (cached && Date.now() - cached.checkedAt < listingRefreshMs) return cached.price;
+}
+
+function showScoutingPrice(price) {
+  if (price === undefined) return "…";
+  return price === null ? "--" : priceFormat.format(price);
+}
+
+async function readScoutingPrices(rows, signal) {
+  const pending = rows.filter(row => scoutingAskingPrice(row) === undefined);
+  const concurrency = 3;
+  for (let start = 0; start < pending.length; start += concurrency) {
+    signal.throwIfAborted();
+    const checked = await Promise.allSettled(pending.slice(start, start + concurrency).map(async ({ person: { id } }) => {
+      const listing = await playerListing(id, signal).catch(error => {
+        if (error.status !== 404) throw error;
+        return null;
+      });
+      signal.throwIfAborted();
+      const price = listing?.current?.price ?? null;
+      if (listing?.available && price === null) throw new Error("PlayMFL returned an incomplete listing price.");
+      scoutingPriceCache.set(id, { price, checkedAt: Date.now() });
+      const cell = document.getElementById("scouting-price-" + id);
+      if (cell) cell.textContent = showScoutingPrice(price);
+    }));
+    const failure = checked.find(result => result.status === "rejected");
+    if (failure) throw failure.reason;
+  }
+}
+
+function scoutingPriceStatus(search, rows) {
+  if (rows.every(row => scoutingAskingPrice(row) !== undefined)) return "";
+  if (search.priceRead?.rows !== rows) {
+    stopScoutingRead(search, "priceRead");
+    const read = { rows, controller: new AbortController(), error: "" };
+    search.priceRead = read;
+    const { signal } = read.controller;
+    readScoutingPrices(rows, signal).catch(error => {
+      if (!signal.aborted) read.error = error.message || "Listing prices could not be loaded.";
+    }).finally(() => {
+      if (scouting.search !== search || search.priceRead !== read || getRoute().section !== "database") return;
+      if (!read.error) search.priceRead = null;
+      render(true);
+    });
+  }
+  const { error } = search.priceRead;
+  return `<div class="scouting-status"><p role="status">${esc(error || "Checking listing prices…")}</p>
+    ${error ? '<button class="button" type="button" data-action="retry-scouting-prices">Retry prices</button>' : ""}</div>`;
+}
+
 function scoutingTable(rows, search) {
   const columns = scoutingColumns(search.criteria.field);
   const changesColumns = columns.filter(column => column.change);
@@ -675,13 +739,17 @@ function scoutingTable(rows, search) {
       <thead><tr>${columns.map((column, index) => `<th scope="col"${index > 1 ? ' class="stat-col"' : ""}${column.key === order?.key ? ` aria-sort="${order.direction}"` : ""}>
         <button id="scouting-sort-${column.key}" class="column-sort-button" type="button" data-action="scouting-sort" data-field="${column.key}"
           aria-label="Sort by ${column.title} across all results">${column.short}</button><span class="column-sort-indicator" aria-hidden="true"></span></th>`).join("")}</tr></thead>
-      <tbody>${rows.map(({ person, changes, seasons }) => `<tr><td>${playerName(person)}</td><td>${positions(person)}</td>
+      <tbody>${rows.map(row => {
+        const { person, changes, seasons } = row;
+        return `<tr><td>${playerName(person)}</td><td>${positions(person)}</td>
         <td class="stat-col">${showNumber(person.age)}</td><td class="stat-col">${playerOvr(person.overall)}</td>
+        <td class="stat-col number" id="scouting-price-${person.id}">${esc(showScoutingPrice(scoutingAskingPrice(row)))}</td>
         <td class="stat-col number" id="scouting-season-${person.id}">${seasons === undefined ? "…" : showNumber(seasons)}</td>
         ${ATTRIBUTES.map(({ key }) => `<td class="stat-col attribute-number">${showNumber(person.attributes[key])}</td>`).join("")}
         ${changesColumns.map(({ change }) => `<td class="stat-col">${showGain(getGain(changes, change))}</td>`).join("")}
-      </tr>`).join("")}</tbody>
-    </table></div>${scoutingSeasonStatus(search, rows)}`;
+      </tr>`;
+      }).join("")}</tbody>
+    </table></div>${scoutingPriceStatus(search, rows)}${scoutingSeasonStatus(search, rows)}`;
 }
 
 function rankedResults(search) {
@@ -743,7 +811,7 @@ function renderDatabase() {
 function changeScoutingPage(step) {
   const search = scouting.search;
   if (search.request) return;
-  stopScoutingSeasonRead(search);
+  stopScoutingReads(search);
   search.page += step;
   if (search.ranked) {
     void loadRankedPlayers(search);
@@ -762,7 +830,7 @@ function changeScoutingOrder(key) {
   const column = scoutingColumns(criteria.field).find(candidate => candidate.key === key);
   if (!column) return;
   const current = scouting.order;
-  const firstDirection = ["name", "position", "age"].includes(key) ? "ascending" : "descending";
+  const firstDirection = ["name", "position", "age", "price"].includes(key) ? "ascending" : "descending";
   const direction = current?.key === key ? (current.direction === "ascending" ? "descending" : "ascending") : firstDirection;
   scouting.order = { ...column, direction };
   startScoutingSearch(criteria);
@@ -2153,7 +2221,11 @@ document.addEventListener("click", event => {
       render(true);
       break;
     case "retry-scouting-seasons":
-      stopScoutingSeasonRead(scouting.search);
+      stopScoutingRead(scouting.search, "seasonRead");
+      render(true);
+      break;
+    case "retry-scouting-prices":
+      stopScoutingRead(scouting.search, "priceRead");
       render(true);
       break;
     case "scouting-page":
@@ -2191,7 +2263,7 @@ main.addEventListener("submit", event => {
   event.preventDefault();
   const values = Object.fromEntries(new FormData(event.target));
   scouting.draft = values;
-  const invalid = [...SCOUTING_RANGES, SCOUTING_SEASONS].find(({ key }) => {
+  const invalid = [...SCOUTING_RANGES, SCOUTING_SEASONS, SCOUTING_PRICE].find(({ key }) => {
     const min = values[key + "Min"];
     const max = values[key + "Max"];
     return min !== "" && max !== "" && Number(min) > Number(max);
@@ -2228,7 +2300,7 @@ window.addEventListener("hashchange", () => {
   const route = getRoute();
   if (route.section !== "database") {
     scouting.search?.request?.abort();
-    stopScoutingSeasonRead(scouting.search);
+    stopScoutingReads(scouting.search);
   } else refreshScoutingRollover();
   const feed = resources.get(marketplaceFeedKey);
   if (route.section === "marketplace" && !route.id && feed?.status === "ready" && Date.now() - feed.loadedAt >= listingRefreshMs) {

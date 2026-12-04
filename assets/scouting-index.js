@@ -1,5 +1,5 @@
 // Use the browser index for sorts that MFL cannot apply and read back one page at a time.
-import { SCOUTING_PAGE_SIZE, matchesScoutingGain, matchesSeasonBounds } from "./mfl.js";
+import { SCOUTING_PAGE_SIZE, hasPriceBounds, matchesScoutingGain, matchesSeasonBounds } from "./mfl.js";
 
 const hour = 3600000;
 let database;
@@ -7,7 +7,7 @@ let database;
 function open() {
   if (!globalThis.indexedDB) throw new Error("Allow browser storage to sort the complete player database.");
   database ??= new Promise((resolve, reject) => {
-    const request = indexedDB.open("touchline-rank-v1:" + new URL("../", import.meta.url).pathname, 2);
+    const request = indexedDB.open("touchline-rank-v1:" + new URL("../", import.meta.url).pathname, 3);
     request.onupgradeneeded = event => {
       if (event.oldVersion === 0) {
         request.result.createObjectStore("scans", { keyPath: "key" });
@@ -15,8 +15,11 @@ function open() {
         for (const field of ["position", "overall", "attribute"]) rows.createIndex(field, ["run", field, "id"]);
       }
       const rows = request.transaction.objectStore("rows");
-      for (const field of ["seasonsAsc", "seasonsDesc"]) rows.createIndex(field, ["run", field, "id"]);
-      request.result.createObjectStore("startingAges");
+      if (event.oldVersion < 2) {
+        for (const field of ["seasonsAsc", "seasonsDesc"]) rows.createIndex(field, ["run", field, "id"]);
+        request.result.createObjectStore("startingAges");
+      }
+      rows.createIndex("surname", ["run", "surname", "id"]);
     };
     request.onsuccess = () => {
       const db = request.result;
@@ -43,8 +46,9 @@ async function editScan(update) {
   });
 }
 
-export function startRanking(criteria, rolloverAt = null) {
-  const key = JSON.stringify([rolloverAt, Object.entries(criteria).filter(([, value]) => value !== "").sort()]);
+export function startRanking(criteria, rolloverAt = null, listingRankId = null) {
+  const prefix = listingRankId ? listingRankId + ":" : "";
+  const key = prefix + JSON.stringify([rolloverAt, Object.entries(criteria).filter(([, value]) => value !== "").sort()]);
   return editScan((scans, rows, finish) => {
     const request = scans.getAll();
     request.onsuccess = () => {
@@ -67,6 +71,7 @@ export function startRanking(criteria, rolloverAt = null) {
 }
 
 export function indexBatch(expected, batch, criteria) {
+  const priceFiltered = hasPriceBounds(criteria);
   return editScan((scans, rows, finish) => {
     const request = scans.get(expected.key);
     request.onsuccess = () => {
@@ -74,14 +79,15 @@ export function indexBatch(expected, batch, criteria) {
       if (scan?.run !== expected.run) { finish(null); return; }
       // Other tabs can advance this search. Store a batch and its cursor together exactly once.
       if (scan.done || scan.cursor !== expected.cursor) { finish(scan); return; }
-      for (const { person, changes, seasons } of batch.rows) {
+      for (const { person, changes, seasons, askingPrice } of batch.rows) {
         if (!matchesScoutingGain(changes, criteria) || !matchesSeasonBounds(seasons, criteria)) continue;
         const overall = Number(changes?.overall) || 0;
         const attribute = Number(changes?.[criteria.field]) || 0;
         const { id, name, positions, age, attributes, photo, retirement, ownedSince, inMflReserve } = person;
         const indexed = { run: scan.run, id: Number(id), overall, attribute, position: positions[0] || "",
           person: { id, name, positions, age, attributes, photo, retirement, ownedSince, inMflReserve, overall: person.overall },
-          changes: { overall, [criteria.field]: attribute }, seasons };
+          changes: { overall, [criteria.field]: attribute }, seasons, askingPrice };
+        if (priceFiltered) indexed.surname = (person.surname || name).normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
         if (seasons !== undefined) {
           indexed.seasonsAsc = seasons ?? Infinity;
           indexed.seasonsDesc = seasons === null ? Infinity : -seasons;
@@ -107,7 +113,7 @@ export async function rankingPage(scan, order, page) {
     const bySeasons = order.key === "seasons";
     const descending = order.direction === "descending";
     const name = bySeasons ? (descending ? "seasonsDesc" : "seasonsAsc")
-      : order.key === "position" ? "position" : order.change === "overall" ? "overall" : "attribute";
+      : order.key === "name" ? "surname" : order.key === "position" ? "position" : order.change === "overall" ? "overall" : "attribute";
     const index = tx.objectStore("rows").index(name);
     const direction = descending && !bySeasons ? "prev" : "next";
     const cursor = index.openCursor(scanRange(scan.run), direction);
@@ -117,8 +123,8 @@ export async function rankingPage(scan, order, page) {
       const item = cursor.result;
       if (!item) return;
       if (skip) { item.advance(skip); skip = 0; return; }
-      const { person, changes, seasons } = item.value;
-      result.push({ person, changes, seasons });
+      const { person, changes, seasons, askingPrice } = item.value;
+      result.push({ person, changes, seasons, askingPrice });
       if (result.length < SCOUTING_PAGE_SIZE) item.continue();
     };
     tx.oncomplete = () => resolve(result);
