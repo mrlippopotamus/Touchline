@@ -20,13 +20,19 @@ function finalResult(match, trackedClub) {
   };
 }
 
-async function clubFinals(club, historyStart) {
+async function clubFinals(club, historyStart, keepLease) {
   const cutoff = historyStart ? Date.parse(historyStart) : 0;
   const finals = new Map();
   const cursors = new Set();
   let beforeMatchId;
   do {
-    const page = await pastClubMatchPage(club.mflSquadId, beforeMatchId);
+    if (keepLease) await keepLease();
+    let page;
+    try {
+      page = await pastClubMatchPage(club.mflSquadId, beforeMatchId);
+    } catch {
+      return { finals: [...finals.values()], failed: true };
+    }
     for (const match of page.matches) {
       if (match.date < cutoff) continue;
       const result = finalResult(match, club);
@@ -34,17 +40,17 @@ async function clubFinals(club, historyStart) {
     }
     if (!historyStart || page.matches.some(match => match.date && match.date < cutoff)) break;
     beforeMatchId = page.next;
-    if (cursors.has(beforeMatchId)) throw new Error("MFL repeated a match history page.");
+    if (beforeMatchId && cursors.has(beforeMatchId)) return { finals: [...finals.values()], failed: true };
     cursors.add(beforeMatchId);
   } while (beforeMatchId);
-  return [...finals.values()];
+  return { finals: [...finals.values()], failed: false };
 }
 
-export async function latestMflFinals(historyStart) {
-  const lists = await Promise.allSettled(CLUBS.map(club => clubFinals(club, historyStart)));
+export async function latestMflFinals(historyStart, keepLease) {
+  const lists = await Promise.allSettled(CLUBS.map(club => clubFinals(club, historyStart, keepLease)));
   return {
-    finals: lists.flatMap(entry => entry.status === "fulfilled" ? entry.value : []),
-    failedClubs: lists.filter(entry => entry.status === "rejected").length,
+    finals: lists.flatMap(entry => entry.status === "fulfilled" ? entry.value.finals : []),
+    failedClubs: lists.filter(entry => entry.status === "rejected" || entry.value.failed).length,
   };
 }
 

@@ -262,7 +262,7 @@ export function matchCells(row, linkOpponent = false) {
     <td>${escape(row.engineVersion || "Unknown")}</td>`;
 }
 
-function filterMatches(rows, state) {
+export function filterMatches(rows, state) {
   const { matchesClub, competition, matchesVenue, query, matchPair } = state;
   return rows.filter(row =>
     (!matchesClub || row.club === matchesClub)
@@ -276,7 +276,7 @@ function filterMatches(rows, state) {
 export function matchesView(model, state, matches = model.rows) {
   const filtered = filterMatches(engineModel(model, state.matchesEngines).rows, state);
   const versions = orderedEngines(matches);
-  const competitions = [...new Set(model.rows.map(row => row.competition).filter(Boolean))].sort((a, b) => a.localeCompare(b, "en-GB"));
+  const competitions = [...new Set(matches.map(row => row.competition).filter(Boolean))].sort((a, b) => a.localeCompare(b, "en-GB"));
   const page = Math.min(state.page, Math.max(0, Math.ceil(filtered.length / PAGE_SIZE) - 1));
   const start = page * PAGE_SIZE;
   const body = filtered.slice(start, start + PAGE_SIZE).map(row => `<tr>${matchCells(row, true)}

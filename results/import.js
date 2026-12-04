@@ -1,5 +1,5 @@
 import readSheet, { readSheetNames } from "./vendor/excel.js";
-import { clubName, legacyMatchKey, matchKey, matchText, normalizeMatch } from "./matches.js";
+import { clubName, hasMatchAnalysis, key, legacyMatchKey, matchKey, matchText, normalizeMatch } from "./matches.js";
 import { matchHtmlSource, normalizeHtmlMatch } from "./mfl-html.js";
 
 export const FIELDS = [
@@ -144,12 +144,19 @@ function findLegacyMatch(match, known) {
   if (saved && saved.homeScore === match.homeScore && saved.awayScore === match.awayScore) return saved;
 }
 
+function fixtureScore(match) {
+  return JSON.stringify([match.club, match.date, key(match.home), key(match.away), match.homeScore, match.awayScore]);
+}
+
 export function review(sheets, existing) {
   const rows = [];
   const problems = [];
   const preview = [];
   let duplicates = 0;
+  const queued = new Map();
   const known = new Map(existing.map(match => [matchKey(match), match]));
+  const official = new Map(existing.filter(match => match.mflId).map(match => [match.club + "/" + match.mflId, match]));
+  const scores = new Map(existing.filter(match => match.mflId).map(match => [fixtureScore(match), match]));
   for (const sheet of sheets.filter(sheet => sheet.selected)) {
     const html = sheet.kind === "html";
     if (!html) {
@@ -171,12 +178,31 @@ export function review(sheets, existing) {
           match = normalizeMatch(input);
         }
         const id = matchKey(match);
-        const saved = known.get(id) || (html ? findLegacyMatch(match, known) : undefined);
-        if (preview.length < 5) preview.push({ match: saved || match, duplicate: Boolean(saved) });
-        if (saved) duplicates += 1;
+        const officialKey = match.club + "/" + match.reference;
+        const saved = (match.reference ? official.get(officialKey) : scores.get(fixtureScore(match)))
+          ?? known.get(id) ?? (html ? findLegacyMatch(match, known) : undefined);
+        const update = saved ? [
+          ...(!hasMatchAnalysis(saved) ? ["match stats"] : []),
+          ...(!saved.engineVersion && match.engineVersion ? ["engine version"] : []),
+        ] : [];
+        const duplicate = Boolean(saved && !update.length);
+        if (preview.length < 5) preview.push({ match: duplicate ? saved : match, duplicate, update });
+        if (duplicate) duplicates++;
         else {
-          known.set(id, match);
-          rows.push(match);
+          const merged = { ...match, mflId: saved?.mflId, engineVersion: saved?.engineVersion || match.engineVersion };
+          known.set(id, merged);
+          if (merged.mflId) {
+            official.set(match.club + "/" + merged.mflId, merged);
+            scores.set(fixtureScore(merged), merged);
+          }
+          // A second sheet can supply the engine for a fixture already queued in this import.
+          const identity = merged.mflId ? match.club + "/" + merged.mflId : id;
+          const prior = queued.get(identity);
+          if (prior) prior.engineVersion ||= match.engineVersion;
+          else {
+            rows.push(match);
+            queued.set(identity, match);
+          }
         }
       } catch (error) {
         problems.push({ sheet: sheet.name, line: source.line, error: error.message });

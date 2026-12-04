@@ -69,7 +69,7 @@ function baseline(rows) {
     variance += deviation ** 2;
     covariance += deviation * (row.xgDiff - yMean);
   }
-  if (variance === 0) return { slope: 0, intercept: 0 };
+  if (variance === 0) return { slope: 0, intercept: yMean };
   const slope = covariance / variance;
   return { slope, intercept: yMean - slope * xMean };
 }

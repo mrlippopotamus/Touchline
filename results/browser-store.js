@@ -1,12 +1,10 @@
 import {
-  CLUBS, FINAL_STATUSES, LIVE_REFRESH_MS, hasMatchAnalysis, isAllowedMflCompetition, key, kickedOffAfterReset,
-  legacyMatchKey, matchKey, normalizeEngineVersion, normalizeMatch, normalizeMatchStats, normalizeScore,
+  CLUBS, FINAL_STATUSES, HISTORY_START, LIVE_REFRESH_MS, SYNC_LEASE_MS, hasMatchAnalysis, isAllowedMflCompetition, key, kickedOffAfterReset,
+  isResetTime, statFields, legacyMatchKey, matchKey, normalizeEngineVersion, normalizeMatch, normalizeMatchStats, normalizeScore,
 } from "./matches.js";
 
 const databaseName = "touchline-results-v1:" + new URL("../", import.meta.url).pathname;
-const firstMatchDate = "2026-09-23";
 const reportBatchSize = 4;
-const leaseDuration = 60_000;
 let opening;
 
 function openDatabase() {
@@ -60,6 +58,13 @@ export function readMatches() {
   return withDashboard(({ matches }) => matches.filter(match => !match.hidden));
 }
 
+export function readBackup() {
+  return withDashboard(({ matches, resetAt = null }) => ({
+    version: 2, resetAt,
+    matches: matches.filter(row => !row.hidden).map(({ importKey, hidden, retryStatsAt, ...match }) => match),
+  }));
+}
+
 function syncStatus({ checkedAt, leasedUntil, problem, resetAt = null }, now) {
   const dueAt = Math.max(leasedUntil, (checkedAt ?? resetAt ?? 0) + LIVE_REFRESH_MS);
   return { checkedAt, resetAt, problem, nextCheckIn: Math.max(0, dueAt - now) };
@@ -85,11 +90,19 @@ export function beginMflRefresh(manual = false) {
     const now = Date.now();
     const status = syncStatus(dashboard, now);
     if (dashboard.leasedUntil > now || (!manual && status.nextCheckIn > 0)) return { ...status, lease: null };
-    dashboard.leasedUntil = now + leaseDuration;
+    dashboard.leasedUntil = now + SYNC_LEASE_MS;
     const historyStart = status.resetAt === null
-      ? dashboard.matches.reduce((earliest, match) => earliest && earliest <= match.date ? earliest : match.date, null) ?? firstMatchDate
+      ? dashboard.matches.reduce((earliest, match) => earliest <= match.date ? earliest : match.date, HISTORY_START)
       : new Date(status.resetAt).toISOString();
     return { ...status, lease: dashboard.leasedUntil, historyStart };
+  }, true);
+}
+
+export function renewMflRefresh(lease, resetAt) {
+  return withDashboard(dashboard => {
+    if (dashboard.leasedUntil !== lease || (dashboard.resetAt ?? null) !== resetAt) return { lease: null };
+    dashboard.leasedUntil = Math.max(lease + 1, Date.now() + SYNC_LEASE_MS);
+    return { lease: dashboard.leasedUntil };
   }, true);
 }
 
@@ -171,7 +184,7 @@ function pendingReports(matches, now) {
 export function saveMflRefresh(lease, { finals, failedClubs }, resetAt = null) {
   return withDashboard(dashboard => {
     const now = Date.now();
-    if (dashboard.leasedUntil !== lease || lease <= now || (dashboard.resetAt ?? null) !== resetAt) return syncStatus(dashboard, now);
+    if (!lease || dashboard.leasedUntil !== lease || (dashboard.resetAt ?? null) !== resetAt) return syncStatus(dashboard, now);
     applyOfficialScores(dashboard, finals.filter(final => kickedOffAfterReset(final, resetAt)));
     dashboard.checkedAt = now;
     dashboard.leasedUntil = 0;
@@ -222,14 +235,21 @@ function sameScore(saved, candidate) {
   return scoreKey(saved) === scoreKey(candidate) && key(saved.home) === key(candidate.home) && key(saved.away) === key(candidate.away);
 }
 
-export function importMatches(rows, source, resetAt = null) {
+export function importMatches(rows, source, resetAt = null, backupResetAt = null) {
   return withDashboard(dashboard => {
     if ((dashboard.resetAt ?? null) !== resetAt) throw new Error("Results were cleared during the import. Start a new import to add matches.");
+    if (source === "backup" && backupResetAt !== null) {
+      if (!isResetTime(backupResetAt) || backupResetAt > Date.now()) throw new Error("The backup contains an invalid reset time.");
+      // Importing into a new browser restores its collection boundary. Merging never moves an existing one.
+      if (dashboard.resetAt == null && !dashboard.matches.length) {
+        Object.assign(dashboard, { resetAt: backupResetAt, checkedAt: null, leasedUntil: 0, problem: "" });
+      }
+    }
     let inserted = 0;
     for (const [index, raw] of rows.entries()) {
       let match;
       try {
-        match = normalizeMatch(raw);
+        match = normalizeMatch(raw, source === "backup");
       } catch (error) {
         throw new Error(`Row ${index + 1}. ${error.message}`);
       }
@@ -240,31 +260,27 @@ export function importMatches(rows, source, resetAt = null) {
       const linked = dashboard.matches.find(saved => saved.club === match.club && saved.mflId && (
         saved.mflId === (mflId ?? match.reference) || (!match.reference && sameScore(saved, match))
       ));
-      if (linked) {
-        const missingStats = !hasMatchAnalysis(linked);
-        const restoring = linked.hidden && source === "backup";
-        fillEngineVersion(linked, match.engineVersion);
-        if (missingStats) Object.assign(linked, normalizeMatchStats(match), { retryStatsAt: 0 });
-        if (restoring) linked.hidden = false;
-        if (missingStats || restoring) inserted++;
-        continue;
-      }
-      const earlier = mflId && dashboard.matches.find(saved => !saved.mflId && sameScore(saved, match)
+      const earlier = !linked && mflId && dashboard.matches.find(saved => !saved.mflId && sameScore(saved, match)
         && (!saved.reference || saved.reference === mflId));
-      if (earlier) {
-        Object.assign(earlier, { mflId, status, hidden: false });
-        fillEngineVersion(earlier, match.engineVersion);
-        inserted++;
-        continue;
-      }
-      const duplicate = dashboard.matches.find(saved => saved.importKey === importKey ||
-        (legacyKey && saved.importKey === legacyKey && !saved.hidden && sameScore(saved, match)));
-      if (duplicate) {
-        fillEngineVersion(duplicate, match.engineVersion);
-        if (duplicate.hidden && !duplicate.mflId) {
-          duplicate.hidden = false;
-          inserted++;
+      const saved = linked || earlier || dashboard.matches.find(row => row.importKey === importKey ||
+        (legacyKey && row.importKey === legacyKey && !row.hidden && sameScore(row, match)));
+      if (saved) {
+        let changed = fillEngineVersion(saved, match.engineVersion);
+        for (const field of statFields) {
+          if (saved[field] == null && match[field] != null) {
+            saved[field] = match[field];
+            changed = true;
+          }
         }
+        if (earlier) {
+          Object.assign(saved, { mflId, status });
+          changed = true;
+        }
+        if (saved.hidden && (source === "backup" || !saved.mflId)) {
+          saved.hidden = false;
+          changed = true;
+        }
+        if (changed) inserted++;
         continue;
       }
       createMatch(dashboard, match, importKey, mflId, status);

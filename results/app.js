@@ -2,10 +2,10 @@ import { DEFAULT_OPPOSITION, DEFAULT_PRIOR, analyse, analyseMatch, engineModel, 
 import { matchReviewReport } from "../assets/mfl.js";
 import { FIELDS, TEMPLATE, fromFile, fromPaste, review } from "./import.js";
 import { latestMflFinals, reportedMflEngine, reportedMflStats } from "./live.js";
-import { CLUBS, IMPORT_SIZE, LIVE_REFRESH_MS, engineKey, engineLabel, hasMatchAnalysis, orderedEngines, selectedEngines } from "./matches.js";
+import { CLUBS, IMPORT_SIZE, LIVE_REFRESH_MS, SYNC_LEASE_MS, engineKey, engineLabel, hasMatchAnalysis, orderedEngines, selectedEngines } from "./matches.js";
 import { matchReviewView, reviewDefaults, selectMatchReview } from "./review.js";
-import { beginMflRefresh, clearSavedMatches, importMatches, readMatches, readSyncStatus, removeSavedMatch, saveEngineVersions, saveMflRefresh, saveMflStats } from "./browser-store.js";
-import { MATCH_HEADERS, clubOptions, confidence, displayDate, escape, format, matchCells, matchesView, matchupsView, matrixView, pickerView, resultBadge, select } from "./views.js";
+import { beginMflRefresh, renewMflRefresh, clearSavedMatches, importMatches, readMatches, readSyncStatus, removeSavedMatch, saveEngineVersions, saveMflRefresh, saveMflStats } from "./browser-store.js";
+import { MATCH_HEADERS, clubOptions, confidence, displayDate, escape, format, filterMatches, matchCells, matchesView, matchupsView, matrixView, pickerView, resultBadge, select } from "./views.js";
 
 const app = document.querySelector("#app");
 const dialog = document.querySelector("#dialog");
@@ -127,7 +127,7 @@ function rebuild() {
   if (!model.oppFormations.includes(state.picker.opponent)) state.picker.opponent = DEFAULT_OPPOSITION;
   if (!model.oppFormations.includes(state.matrixOpponent)) state.matrixOpponent = "";
   if (!model.ourFormations.includes(state.matchupsFormation)) state.matchupsFormation = "";
-  if (!model.rows.some(row => row.competition === state.competition)) state.competition = "";
+  if (!matches.some(row => row.competition === state.competition)) state.competition = "";
 }
 
 async function loadMatches() {
@@ -148,9 +148,9 @@ async function loadMatches() {
 
 function pendingScores() {
   if (state.matchPair) return "";
-  const pending = matches.filter(match => !hasMatchAnalysis(match)
-    && (!state.matchesEngines || state.matchesEngines.has(engineKey(match.engineVersion))))
-    .sort((a, b) => b.date.localeCompare(a.date) || b.id - a.id);
+  const candidates = matches.filter(match => !hasMatchAnalysis(match)
+    && (!state.matchesEngines || state.matchesEngines.has(engineKey(match.engineVersion))));
+  const pending = filterMatches(candidates.map(analyseMatch), state);
   if (!pending.length) return "";
   return `<section class="panel mfl-pending" aria-labelledby="pending-title">
     <div class="panel-heading"><div><h2 id="pending-title">Latest final scores</h2>
@@ -167,7 +167,17 @@ function scheduleMflCheck(delay) {
 }
 
 async function saveOfficialScores({ lease, historyStart, resetAt }) {
-  return saveMflRefresh(lease, await latestMflFinals(historyStart), resetAt);
+  let renewal;
+  async function keepLease() {
+    if (lease - Date.now() >= SYNC_LEASE_MS / 2) return;
+    renewal ??= renewMflRefresh(lease, resetAt).then(next => {
+      if (!next.lease) throw new Error("Another check or reset took over.");
+      lease = next.lease;
+    }).finally(() => { renewal = null; });
+    await renewal;
+  }
+  const batch = await latestMflFinals(historyStart, keepLease);
+  return saveMflRefresh(lease, batch, resetAt);
 }
 
 async function saveOfficialReports(pending, resetAt) {
@@ -311,7 +321,7 @@ async function start() {
     await loadMatches();
     void refreshFromMfl();
   } catch (error) {
-    syncStatus.textContent = "Waiting for browser storage";
+    syncStatus.textContent = "Waiting for match storage";
     app.innerHTML = `<div class="panel"><div class="dialog-body"><h2>Match storage unavailable</h2>
       <p class="error">${escape(error.message)}</p><p><button class="button secondary" data-action="retry">Try again</button></p></div></div>`;
   }
@@ -340,7 +350,7 @@ function detailMetrics(items) {
 
 function pairDetails(dataset) {
   const { our, opp, club } = dataset;
-  const engines = selectedEngines(model.rows, state.matrixEngines);
+  const engines = currentView() === "matrix" ? selectedEngines(model.rows, state.matrixEngines) : null;
   activePair = { our, opp, club, engines };
   const pair = pairKey(our, opp);
   const rows = engineModel(model, engines).rows.filter(row => (!club || club === row.club) && pairKey(row.ourFormation, row.oppFormation) === pair);
@@ -543,8 +553,8 @@ function renderImport() {
 function updateImportReview() {
   reviewed = review(imports, matches);
   const { rows, problems, duplicates, preview: examples } = reviewed;
-  const preview = examples.map(({ match, duplicate }) => `<tr>${matchCells(analyseMatch(match))}
-    <td>${duplicate ? "Duplicate" : "Ready"}</td></tr>`).join("");
+  const preview = examples.map(({ match, duplicate, update }) => `<tr>${matchCells(analyseMatch(match))}
+    <td>${duplicate ? "Duplicate" : update.length ? "Fill " + update.join(" and ") : "Ready"}</td></tr>`).join("");
   const errors = problems.length ? `<div class="import-errors"><b>${problems.length} ${problems.length === 1 ? "issue" : "issues"} to review</b>
     <ul>${problems.slice(0, 20).map(item => `<li>${escape(item.sheet)}${item.line ? " · row " + item.line : ""}. ${escape(item.error)}</li>`).join("")}</ul>
     ${problems.length > 20 ? "<p>The first 20 issues are shown.</p>" : ""}</div>` : "";
@@ -576,7 +586,7 @@ async function saveImport() {
     }
     await loadMatches();
     dialog.close();
-    notify(inserted + (inserted === 1 ? " match imported" : " matches imported")
+    notify(inserted + (inserted === 1 ? " match saved" : " matches saved")
       + (skipped ? ". " + skipped + (skipped === 1 ? " duplicate skipped." : " duplicates skipped.") : "."));
   } catch (error) {
     try { await loadMatches(); } catch { /* A retry remains safe because imports are deduplicated. */ }

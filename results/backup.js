@@ -1,5 +1,4 @@
-import { importMatches, readMatches, readSyncStatus } from "./browser-store.js";
-import { hasMatchAnalysis } from "./matches.js";
+import { importMatches, readBackup, readSyncStatus } from "./browser-store.js";
 
 const message = document.querySelector("#backup-status");
 const fileInput = document.querySelector("#backup-file");
@@ -8,13 +7,9 @@ const download = document.querySelector("#download-backup");
 
 download.addEventListener("click", async () => {
   try {
-    const matches = (await readMatches()).filter(hasMatchAnalysis)
-      .map(({ importKey, hidden, retryStatsAt, ...match }) => match);
-    if (!matches.length) {
-      message.textContent = "No matches with complete stats to back up yet.";
-      return;
-    }
-    const url = URL.createObjectURL(new Blob([JSON.stringify({ matches }, null, 2)], { type: "application/json" }));
+    const backup = await readBackup();
+    const { matches } = backup;
+    const url = URL.createObjectURL(new Blob([JSON.stringify(backup, null, 2)], { type: "application/json" }));
     const link = document.createElement("a");
     link.href = url;
     link.download = "Touchline-Matches.json";
@@ -41,8 +36,10 @@ fileInput.addEventListener("change", async () => {
     } catch {
       throw new Error("This file could not be read as a JSON match backup.");
     }
-    if (!Array.isArray(backup?.matches) || !backup.matches.length) throw new Error("This backup does not contain any matches.");
-    const { inserted, skipped } = await importMatches(backup.matches, "backup", resetAt);
+    if (!Array.isArray(backup?.matches) || (backup.version != null && backup.version !== 2)) {
+      throw new Error("Choose a supported Touchline match backup.");
+    }
+    const { inserted, skipped } = await importMatches(backup.matches, "backup", resetAt, backup.resetAt ?? null);
     message.textContent = `${inserted} ${inserted === 1 ? "match" : "matches"} restored.${skipped ? ` ${skipped} already saved.` : ""}`;
   } catch (error) {
     message.textContent = error.message;

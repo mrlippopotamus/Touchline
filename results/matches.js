@@ -7,6 +7,8 @@ export const CLUBS = [
 
 export const READ_SIZE = 400;
 export const IMPORT_SIZE = 400;
+export const HISTORY_START = "2026-09-23";
+export const SYNC_LEASE_MS = 60_000;
 export const LIVE_REFRESH_MS = 6 * 60 * 60 * 1000;
 export const MFL_RESULTS_BATCH_SIZE = 200;
 export const MFL_ENGINE_BATCH_SIZE = 100;
@@ -141,19 +143,25 @@ export function normalizeScore(input) {
   };
 }
 
-export function normalizeMatchStats(input) {
-  return {
-    homeFormation: formation(input.homeFormation, "Home formation"),
-    awayFormation: formation(input.awayFormation, "Away formation"),
-    homeXg: numberField(input.homeXg, "Home xG", false),
-    awayXg: numberField(input.awayXg, "Away xG", false),
-    homeOvr: numberField(input.homeOvr, "Home OVR", false),
-    awayOvr: numberField(input.awayOvr, "Away OVR", false),
-  };
+export const statFields = ["homeFormation", "awayFormation", "homeXg", "awayXg", "homeOvr", "awayOvr"];
+
+export function normalizeMatchStats(input, allowMissing = false) {
+  const fields = {};
+  for (const key of statFields) {
+    const value = input[key];
+    if (allowMissing && (value == null || value === "")) {
+      fields[key] = null;
+      continue;
+    }
+    const side = key.startsWith("home") ? "Home " : "Away ";
+    fields[key] = key.endsWith("Formation") ? formation(value, side + "formation")
+      : numberField(value, side + (key.endsWith("Xg") ? "xG" : "OVR"), false);
+  }
+  return fields;
 }
 
-export function normalizeMatch(input) {
-  return { ...normalizeScore(input), ...normalizeMatchStats(input), engineVersion: normalizeEngineVersion(input.engineVersion) };
+export function normalizeMatch(input, allowMissing = false) {
+  return { ...normalizeScore(input), ...normalizeMatchStats(input, allowMissing), engineVersion: normalizeEngineVersion(input.engineVersion) };
 }
 
 export function matchKey(match) {
