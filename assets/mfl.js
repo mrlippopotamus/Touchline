@@ -5,6 +5,8 @@ const CLUB_MATCH_LIMIT = 50;
 const CLUB_HISTORY_PAGE_SIZE = 100;
 const SCOUT_HISTORY_LIMIT = 14;
 const LISTING_PAGE_SIZE = 50;
+const OWNERSHIP_EVENT_LIMIT = 25;
+const MFL_RESERVE = "0xff8d2bbed8164db0";
 const previousListingStatuses = ["CANCELED", "EXPIRED", "MISSING_PLAYER"];
 const activeListingFilters = { type: "PLAYER", view: "full", marketplace: "mfl", status: "AVAILABLE" };
 const minimumComparablePlayers = 5;
@@ -27,6 +29,22 @@ export const SCOUTING_RANGES = [
   { key: "overall", title: "OVR", short: "OVR" },
   ...ATTRIBUTES,
 ];
+
+export const SCOUTING_SEASONS = { key: "seasons", title: "Seasons", short: "Seasons", min: 0 };
+
+export function hasSeasonBounds({ seasonsMin, seasonsMax }) {
+  return number(seasonsMin) !== null || number(seasonsMax) !== null;
+}
+
+export function matchesSeasonBounds(seasons, criteria) {
+  if (!hasSeasonBounds(criteria)) return true;
+  return Number.isInteger(seasons) && seasons >= (number(criteria.seasonsMin) ?? 0)
+    && seasons <= (number(criteria.seasonsMax) ?? Infinity);
+}
+
+export function matchesScoutingGain(changes, { minimum, field }) {
+  return minimum == null || minimum === "" || (number(changes?.[field]) ?? 0) >= Number(minimum);
+}
 
 const progressionFields = ["overall", ...ATTRIBUTES.map(attribute => attribute.key)];
 const dayMs = 24 * 60 * 60 * 1000;
@@ -69,6 +87,8 @@ export function toPlayer(raw) {
     id,
     name: [meta.firstName, meta.lastName].filter(Boolean).join(" ") || "Player " + id,
     agentName: typeof raw.ownedBy?.name === "string" ? raw.ownedBy.name.trim() : "",
+    ownedSince: dateValue(raw.ownedSince),
+    inMflReserve: eventWallet(raw.ownedBy?.walletAddress) === MFL_RESERVE,
     overall: number(meta.overall),
     age: number(meta.age),
     height: number(meta.height),
@@ -820,8 +840,8 @@ export async function walletProgression(address, interval = "ALL") {
   return data;
 }
 
-export async function experienceHistory(id) {
-  const data = await get("/players/" + id + "/experiences/history");
+export async function experienceHistory(id, signal) {
+  const data = await get("/players/" + id + "/experiences/history", undefined, signal);
   return list(data, "history", "experiences", "data", "value")
     .map(event => ({
       date: dateValue(event?.date ?? event?.createdDateTime),
@@ -830,6 +850,72 @@ export async function experienceHistory(id) {
     }))
     .filter(event => event.date !== null)
     .sort((a, b) => a.date - b.date);
+}
+
+export function initialPlayerAge(history) {
+  const age = number(history?.find(event => event.reason === "INITIAL")?.values?.age);
+  return Number.isInteger(age) && age > 0 ? age : null;
+}
+
+export async function mflRolloverDay() {
+  // PlayMFL ages established players on rollover day, before the new league fixtures start.
+  const players = list(await get("/players", {
+    limit: 3, ageMin: 30, isRetired: false, excludingMflOwned: true,
+    sorts: "metadata.overall", sortsOrders: "DESC",
+  }), "items", "players");
+  const ids = [...new Set(players.map(person => recordId(person?.id)).filter(Boolean))];
+  const histories = await Promise.allSettled(ids.map(id => experienceHistory(id)));
+  const days = new Map();
+  for (const history of histories) {
+    if (history.status !== "fulfilled") continue;
+    const lastAging = history.value.findLast(event => event.reason === "NEW_AGE" && event.date <= Date.now());
+    if (!lastAging) continue;
+    const day = Math.floor(lastAging.date / dayMs) * dayMs;
+    days.set(day, (days.get(day) ?? 0) + 1);
+  }
+  for (const [day, confirmations] of days) if (confirmations >= 2) return day;
+  const throttled = histories.find(history => history.status === "rejected" && history.reason?.status === 429);
+  throw throttled?.reason ?? new Error("PlayMFL's latest season rollover couldn't be verified. Try again.");
+}
+
+function eventWallet(value) {
+  return typeof value === "string" && /^(0x|e_)[0-9a-f]{16}$/i.test(value) ? value.toLowerCase() : "";
+}
+
+export async function firstMflReleaseDate(id, signal) {
+  let before = "";
+  let firstOwner, firstPublicOwner;
+  for (;;) {
+    const events = list(await get("/events", {
+      playerId: id, type: "players.agentChanged", limit: OWNERSHIP_EVENT_LIMIT,
+      ...(before ? { beforeEventId: before } : {}),
+    }, signal), "items");
+    for (const event of events) {
+      const cursor = recordId(event?.id);
+      if (!cursor || (before && Number(cursor) >= Number(before))) {
+        throw new Error("PlayMFL's ownership history stopped advancing. Try again.");
+      }
+      before = cursor;
+      const owner = eventWallet(event.data?.newOwner);
+      const date = dateValue(event.date);
+      if (event.type !== "players.agentChanged" || recordId(event.data?.player) !== String(id) || !owner || date === null) return null;
+      firstOwner = event;
+      if (owner !== MFL_RESERVE) firstPublicOwner = { event, date };
+    }
+    if (events.length < OWNERSHIP_EVENT_LIMIT) break;
+  }
+  // A first assignment establishes the start of ownership history. The first public owner
+  // then comes either from that assignment or from the original release out of MFL stock.
+  if (!firstPublicOwner || firstOwner.data.previousOwner != null) return null;
+  if (firstPublicOwner.event !== firstOwner && eventWallet(firstPublicOwner.event.data.previousOwner) !== MFL_RESERVE) return null;
+  return firstPublicOwner.date;
+}
+
+export function seasonsInMfl(person, startingAge, packedThisSeason = false) {
+  if (packedThisSeason) return 0;
+  if (!Number.isInteger(startingAge) || !Number.isInteger(person.age) || person.age < startingAge) return null;
+  // A retired player's latest age marks the end of their final playing season.
+  return Math.max(1, person.age - startingAge + (person.retirement === 0 ? 0 : 1));
 }
 
 function* positiveRatingChanges(events, start, end) {

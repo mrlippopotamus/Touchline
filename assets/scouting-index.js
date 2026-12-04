@@ -1,6 +1,5 @@
-// Touchline pages through the MFL feed. Progression has no server-side sort, so a browser
-// index ranks the full filtered set and lets the UI read only the requested 50 rows.
-import { SCOUTING_PAGE_SIZE } from "./mfl.js";
+// Use the browser index for sorts that MFL cannot apply and read back one page at a time.
+import { SCOUTING_PAGE_SIZE, matchesScoutingGain, matchesSeasonBounds } from "./mfl.js";
 
 const hour = 3600000;
 let database;
@@ -8,11 +7,16 @@ let database;
 function open() {
   if (!globalThis.indexedDB) throw new Error("Allow browser storage to sort the complete player database.");
   database ??= new Promise((resolve, reject) => {
-    const request = indexedDB.open("touchline-rank-v1:" + new URL("../", import.meta.url).pathname, 1);
-    request.onupgradeneeded = () => {
-      request.result.createObjectStore("scans", { keyPath: "key" });
-      const rows = request.result.createObjectStore("rows", { keyPath: ["run", "id"] });
-      for (const field of ["position", "overall", "attribute"]) rows.createIndex(field, ["run", field, "id"]);
+    const request = indexedDB.open("touchline-rank-v1:" + new URL("../", import.meta.url).pathname, 2);
+    request.onupgradeneeded = event => {
+      if (event.oldVersion === 0) {
+        request.result.createObjectStore("scans", { keyPath: "key" });
+        const rows = request.result.createObjectStore("rows", { keyPath: ["run", "id"] });
+        for (const field of ["position", "overall", "attribute"]) rows.createIndex(field, ["run", field, "id"]);
+      }
+      const rows = request.transaction.objectStore("rows");
+      for (const field of ["seasonsAsc", "seasonsDesc"]) rows.createIndex(field, ["run", field, "id"]);
+      request.result.createObjectStore("startingAges");
     };
     request.onsuccess = () => {
       const db = request.result;
@@ -39,8 +43,8 @@ async function editScan(update) {
   });
 }
 
-export function startRanking(criteria) {
-  const key = JSON.stringify(Object.entries(criteria).filter(([, value]) => value !== "").sort());
+export function startRanking(criteria, rolloverAt = null) {
+  const key = JSON.stringify([rolloverAt, Object.entries(criteria).filter(([, value]) => value !== "").sort()]);
   return editScan((scans, rows, finish) => {
     const request = scans.getAll();
     request.onsuccess = () => {
@@ -70,14 +74,19 @@ export function indexBatch(expected, batch, criteria) {
       if (scan?.run !== expected.run) { finish(null); return; }
       // Other tabs can advance this search. Store a batch and its cursor together exactly once.
       if (scan.done || scan.cursor !== expected.cursor) { finish(scan); return; }
-      for (const { person, changes } of batch.rows) {
+      for (const { person, changes, seasons } of batch.rows) {
+        if (!matchesScoutingGain(changes, criteria) || !matchesSeasonBounds(seasons, criteria)) continue;
         const overall = Number(changes?.overall) || 0;
         const attribute = Number(changes?.[criteria.field]) || 0;
-        if (criteria.minimum !== "" && attribute < Number(criteria.minimum)) continue;
-        const { id, name, positions, age, attributes, photo, retirement } = person;
-        rows.put({ run: scan.run, id: Number(id), overall, attribute, position: positions[0] || "",
-          person: { id, name, positions, age, attributes, photo, retirement, overall: person.overall },
-          changes: { overall, [criteria.field]: attribute } });
+        const { id, name, positions, age, attributes, photo, retirement, ownedSince, inMflReserve } = person;
+        const indexed = { run: scan.run, id: Number(id), overall, attribute, position: positions[0] || "",
+          person: { id, name, positions, age, attributes, photo, retirement, ownedSince, inMflReserve, overall: person.overall },
+          changes: { overall, [criteria.field]: attribute }, seasons };
+        if (seasons !== undefined) {
+          indexed.seasonsAsc = seasons ?? Infinity;
+          indexed.seasonsDesc = seasons === null ? Infinity : -seasons;
+        }
+        rows.put(indexed);
         scan.count++;
       }
       scan.cursor = batch.cursor;
@@ -95,9 +104,12 @@ export async function rankingPage(scan, order, page) {
   const db = await open();
   return new Promise((resolve, reject) => {
     const tx = db.transaction("rows");
-    const name = order.key === "position" ? "position" : order.change === "overall" ? "overall" : "attribute";
+    const bySeasons = order.key === "seasons";
+    const descending = order.direction === "descending";
+    const name = bySeasons ? (descending ? "seasonsDesc" : "seasonsAsc")
+      : order.key === "position" ? "position" : order.change === "overall" ? "overall" : "attribute";
     const index = tx.objectStore("rows").index(name);
-    const direction = order.direction === "descending" ? "prev" : "next";
+    const direction = descending && !bySeasons ? "prev" : "next";
     const cursor = index.openCursor(scanRange(scan.run), direction);
     const result = [];
     let skip = page * SCOUTING_PAGE_SIZE;
@@ -105,11 +117,38 @@ export async function rankingPage(scan, order, page) {
       const item = cursor.result;
       if (!item) return;
       if (skip) { item.advance(skip); skip = 0; return; }
-      const { person, changes } = item.value;
-      result.push({ person, changes });
+      const { person, changes, seasons } = item.value;
+      result.push({ person, changes, seasons });
       if (result.length < SCOUTING_PAGE_SIZE) item.continue();
     };
     tx.oncomplete = () => resolve(result);
     tx.onabort = () => reject(tx.error || new Error("Could not read the ranked players."));
+  });
+}
+
+export async function readStartingAges(ids) {
+  const db = await open();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction("startingAges");
+    const store = tx.objectStore("startingAges");
+    const ages = new Map();
+    for (const id of ids) {
+      const request = store.get(id);
+      request.onsuccess = () => {
+        if (Number.isInteger(request.result)) ages.set(id, request.result);
+      };
+    }
+    tx.oncomplete = () => resolve(ages);
+    tx.onabort = () => reject(tx.error);
+  });
+}
+
+export async function saveStartingAge(id, age) {
+  const db = await open();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction("startingAges", "readwrite");
+    tx.objectStore("startingAges").put(age, id);
+    tx.oncomplete = () => resolve();
+    tx.onabort = () => reject(tx.error);
   });
 }

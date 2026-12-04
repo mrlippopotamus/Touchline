@@ -1,12 +1,14 @@
 import {
-  ATTRIBUTES, MARKETPLACE_LISTING_LIMIT, MATCH_PAGE_SIZE, POSITIONS, SCOUTING_PAGE_SIZE, SCOUTING_RANGES, club, clubPlayers,
+  ATTRIBUTES, MARKETPLACE_LISTING_LIMIT, MATCH_PAGE_SIZE, POSITIONS, SCOUTING_PAGE_SIZE, SCOUTING_RANGES, SCOUTING_SEASONS, club, clubPlayers,
   clubHistoryPage, clubMatches, clubMatchStats, clubPlayerGains, clubProgressionHistories, clubTrainingCoaches,
-  experienceHistory, formationPositions, hasScoutMatchStats, headToHeadMatches, matchPage, normaliseAddress, number,
+  experienceHistory, formationPositions, hasScoutMatchStats, hasSeasonBounds, headToHeadMatches, initialPlayerAge,
+  matchPage, matchesScoutingGain, matchesSeasonBounds, normaliseAddress, number,
   comparableAskingPrices, latestPlayerListings, lowestPreviousListing, opponentMatchReports, opponentRecentMatches,
   opponentStandings, player, playerListing, playerProgressions, previousListingPage, readable,
-  recentProgressionSources, scoutingBatch, walletClubs, walletPlayers, walletProgression,
+  recentProgressionSources, scoutingBatch, seasonsInMfl, walletClubs, walletPlayers, walletProgression,
 } from "./mfl.js";
 import { startRanking, indexBatch, rankingPage } from "./scouting-index.js";
+import { canVerifyRelease, currentMflRollover, loadScoutingSeasons, packedThisSeason } from "./scouting-seasons.js";
 import { readFormationMatrix } from "./matrix-data.js";
 import { buildMatchPlan } from "./scout-plan.js";
 import { recordWalletLookup } from "./wallet.js";
@@ -49,7 +51,8 @@ const playerRarityTiers = [
   { minimum: 0, name: "Common" },
 ];
 const scoutingPeriods = [["24H", "Last 24 hours"], ["WEEK", "Last 7 days"], ["MONTH", "Last 30 days"], ["ALL", "All time"]];
-const scoutingDefaults = { position: "", interval: "MONTH", field: "overall", minimum: "" };
+const scoutingDefaults = { position: "", interval: "MONTH", field: "overall", minimum: "", seasonsMin: "", seasonsMax: "" };
+const seasonCountHelp = "Players first released this season show 0. Other counts use the player's starting age and include the current season for active players.";
 const scouting = { draft: { ...scoutingDefaults }, search: null, order: null, filterError: "" };
 const priceLookup = { draft: null, error: "" };
 const listingStatusLabels = { CANCELED: "Withdrawn", EXPIRED: "Expired", MISSING_PLAYER: "Removed" };
@@ -58,10 +61,11 @@ const marketplaceProgressKey = "marketplace-progressions";
 const marketplaceHistory = new Map();
 let marketplaceHistoryRequest = null;
 const scoutingBatchesPerSearch = 5;
+const scoutingRatingColumns = SCOUTING_RANGES.map(field => ({ ...field, remoteField: field.key }));
 const scoutingPlayerColumns = [
   { key: "name", short: "Player", title: "Player surname", remoteField: "lastName" },
   { key: "position", short: "Position", title: "Primary position" },
-  ...SCOUTING_RANGES.map(field => ({ ...field, remoteField: field.key })),
+  ...scoutingRatingColumns.slice(0, 2), SCOUTING_SEASONS, ...scoutingRatingColumns.slice(2),
 ];
 let walletAddress = restoreWalletAddress();
 let chartObserver;
@@ -363,15 +367,15 @@ function renderPlayers() {
   if (!address) return hero;
   const entry = resource("wallet-players:" + address, () => walletPlayers(address), agencyRefreshMs);
   if (entry.status !== "ready") return hero + `<section class="panel section-gap">${entry.status === "loading" ? loading("Loading MFL players") : loadError(entry, "Players couldn't be loaded")}</section>`;
-  const roster = entry.value;
+  const roster = entry.value.filter(person => person.retirement !== 0);
   const rated = roster.filter(person => person.overall !== null).sort(sortByRating);
   const best = rated[0];
   const average = rated.length ? (rated.reduce((sum, person) => sum + person.overall, 0) / rated.length).toFixed(1) : "—";
   return hero + `<div class="metric-grid" aria-label="Player pool summary">
-    ${metric("Players owned", showNumber(roster.length), "groups")}
+    ${metric("Active players", showNumber(roster.length), "groups")}
     ${metric("Average OVR", average, "bar_chart")}
     ${metric("Highest OVR", playerOvr(best?.overall), "military_tech", best?.name)}
-  </div>` + playerList(roster, "players", "Player pool", "This wallet has no players listed by MFL.");
+  </div>` + playerList(roster, "players", "Player pool", "This wallet has no active players listed by MFL.");
 }
 
 function clubMark(team) {
@@ -455,10 +459,11 @@ function getGain(changes, field) {
 
 function startScoutingSearch(criteria = scouting.draft) {
   scouting.search?.request?.abort();
+  stopScoutingSeasonRead(scouting.search);
   clearTimeout(scouting.search?.retryTimer);
   if (scouting.order?.change && scouting.order.change !== "overall" && scouting.order.change !== criteria.field) scouting.order = null;
   const order = scouting.order;
-  const ranked = Boolean(order?.change || (order?.key === "position" && criteria.position));
+  const ranked = Boolean(order?.change || order?.key === "seasons" || (order?.key === "position" && criteria.position));
   const search = {
     criteria: { ...criteria }, order, ranked, seen: new Set(), pages: [{ rows: [], error: "" }], page: 0,
     cursor: "", more: true, carry: [], checked: 0, request: null,
@@ -474,11 +479,18 @@ async function loadRankedPlayers(search) {
   search.request = request;
   search.error = "";
   search.paused = false;
+  const withSeasons = search.order.key === "seasons" || hasSeasonBounds(search.criteria);
   try {
-    search.scan = await startRanking(search.criteria);
+    if (withSeasons) search.rolloverAt ??= await currentMflRollover();
+    request.signal.throwIfAborted();
+    search.scan = await startRanking(search.criteria, withSeasons ? search.rolloverAt : null);
     while (!search.scan.done) {
       if (request.signal.aborted || getRoute().section !== "database" || document.hidden) break;
       const batch = await scoutingBatch(search.criteria, search.scan.cursor, request.signal, null, !search.scan.cursor);
+      if (withSeasons) {
+        const candidates = batch.rows.filter(row => matchesScoutingGain(row.changes, search.criteria));
+        await checkScoutingSeasons(search, candidates, "rank-season-progress");
+      }
       if (request.signal.aborted) break;
       const next = await indexBatch(search.scan, batch, search.criteria);
       if (!next) throw new Error("This ranking expired. Apply the filters again.");
@@ -516,25 +528,52 @@ function rankingProgress(search) {
   return count + (scan?.total != null ? " of " + showNumber(scan.total) : "") + " players checked";
 }
 
+async function checkScoutingSeasons(search, rows, statusId) {
+  const { signal } = search.request;
+  let complete = 0;
+  await readScoutingSeasons(search, rows, signal, () => {
+    complete++;
+    const status = document.getElementById(statusId);
+    if (status && scouting.search === search && !signal.aborted) {
+      status.textContent = "Season histories checked · " + showNumber(complete) + " of " + showNumber(rows.length);
+    }
+  });
+}
+
+async function readScoutingSeasons(search, rows, signal, onUpdate) {
+  if (!rows.length) return;
+  search.rolloverAt ??= await currentMflRollover();
+  signal.throwIfAborted();
+  await loadScoutingSeasons(rows, signal, onUpdate, {
+    rolloverAt: search.rolloverAt, zeroOnly: number(search.criteria.seasonsMax) === 0,
+  });
+}
+
 async function fillScoutingPage(search) {
   if (search.request || !search.more) return;
   const request = new AbortController();
   search.request = request;
   const page = search.pages[search.page];
   page.error = "";
-  const { minimum, field } = search.criteria;
+  const withSeasons = hasSeasonBounds(search.criteria);
+  const batchLimit = withSeasons ? 1 : scoutingBatchesPerSearch;
 
   try {
-    // A progression filter can be sparse. Keep the cursor so the next search can resume.
-    for (let batch = 0; batch < scoutingBatchesPerSearch && page.rows.length < SCOUTING_PAGE_SIZE && search.more; batch++) {
+    // Keep the cursor on the current batch until its filters have been applied.
+    for (let batch = 0; batch < batchLimit && page.rows.length < SCOUTING_PAGE_SIZE && search.more; batch++) {
       const result = await scoutingBatch(search.criteria, search.cursor, request.signal, search.order);
+      if (request.signal.aborted) return;
+      const players = result.rows.filter(({ person }) => !search.seen.has(person.id));
+      let matches = players.filter(row => matchesScoutingGain(row.changes, search.criteria));
+      if (withSeasons) {
+        await checkScoutingSeasons(search, matches, "scouting-page-status");
+        matches = matches.filter(row => matchesSeasonBounds(row.seasons, search.criteria));
+      }
       if (request.signal.aborted) return;
       search.cursor = result.cursor;
       search.more = Boolean(result.cursor);
-      const players = result.rows.filter(({ person }) => !search.seen.has(person.id));
       for (const { person } of players) search.seen.add(person.id);
       search.checked += players.length;
-      const matches = minimum === "" ? players : players.filter(row => getGain(row.changes, field) >= Number(minimum));
       const slots = SCOUTING_PAGE_SIZE - page.rows.length;
       page.rows.push(...matches.slice(0, slots));
       search.carry.push(...matches.slice(slots));
@@ -552,15 +591,15 @@ async function fillScoutingPage(search) {
   }
 }
 
-function scoutingNumber(name, label, placeholder) {
-  return `<input id="scouting-${name}" name="${name}" type="number" min="0" step="1" inputmode="numeric" aria-label="${label}"
+function scoutingNumber(name, label, placeholder, min = 0) {
+  return `<input id="scouting-${name}" name="${name}" type="number" min="${min}" step="1" inputmode="numeric" aria-label="${label}"
     placeholder="${placeholder}" value="${esc(scouting.draft[name])}">`;
 }
 
-function scoutingRange({ key, title }) {
+function scoutingRange({ key, title, min = 0 }) {
   const label = key === "overall" ? title : title.toLowerCase();
-  return `<fieldset class="scouting-range"><legend>${title}</legend><div>
-    ${scoutingNumber(key + "Min", "Minimum " + label, "Min")}${scoutingNumber(key + "Max", "Maximum " + label, "Max")}
+  return `<fieldset class="scouting-range"${key === "seasons" ? ' title="' + esc(seasonCountHelp) + '"' : ""}><legend>${title}</legend><div>
+    ${scoutingNumber(key + "Min", "Minimum " + label, "Min", min)}${scoutingNumber(key + "Max", "Maximum " + label, "Max", min)}
   </div></fieldset>`;
 }
 
@@ -575,6 +614,7 @@ function scoutingFilters() {
   return `<form class="panel scouting-filters section-gap" id="scouting-filters" aria-label="Database filters">
     <div class="scouting-filter-grid">
       ${SCOUTING_RANGES.slice(0, 2).map(scoutingRange).join("")}
+      ${scoutingRange(SCOUTING_SEASONS)}
       ${scoutingSelect("position", "Position", [["", "All positions"], ...POSITIONS.map(pos => [pos, pos])])}
       ${scoutingSelect("interval", "Progression period", scoutingPeriods)}
       ${scoutingSelect("field", "Progression attribute", gainFields.map(({ key, short, title }) => [key, key === "overall" ? short : title]))}
@@ -596,8 +636,37 @@ function scoutingColumns(field) {
   return [...scoutingPlayerColumns, ...changes];
 }
 
-function scoutingTable(rows, field) {
-  const columns = scoutingColumns(field);
+function stopScoutingSeasonRead(search) {
+  search?.seasonRead?.controller.abort();
+  if (search) search.seasonRead = null;
+}
+
+function scoutingSeasonStatus(search, rows) {
+  if (rows.every(row => row.seasons !== undefined)) return "";
+  if (search.seasonRead?.rows !== rows) {
+    stopScoutingSeasonRead(search);
+    const read = { rows, controller: new AbortController(), error: "" };
+    search.seasonRead = read;
+    const { signal } = read.controller;
+    readScoutingSeasons(search, rows, signal, ({ person, seasons }) => {
+      if (signal.aborted) return;
+      const cell = document.getElementById("scouting-season-" + person.id);
+      if (cell) cell.textContent = showNumber(seasons);
+    }).catch(error => {
+      if (!signal.aborted) read.error = error.message || "Season histories could not be loaded.";
+    }).finally(() => {
+      if (scouting.search !== search || search.seasonRead !== read || getRoute().section !== "database") return;
+      if (!read.error) search.seasonRead = null;
+      render(true);
+    });
+  }
+  const { error } = search.seasonRead;
+  return `<div class="scouting-status"><p role="status">${esc(error || "Loading seasons for these players…")}</p>
+    ${error ? '<button class="button" type="button" data-action="retry-scouting-seasons">Retry seasons</button>' : ""}</div>`;
+}
+
+function scoutingTable(rows, search) {
+  const columns = scoutingColumns(search.criteria.field);
   const changesColumns = columns.filter(column => column.change);
   const order = scouting.order;
   return `<div class="table-scroll scouting-table-scroll" tabindex="0" aria-label="Player database results">
@@ -606,12 +675,13 @@ function scoutingTable(rows, field) {
       <thead><tr>${columns.map((column, index) => `<th scope="col"${index > 1 ? ' class="stat-col"' : ""}${column.key === order?.key ? ` aria-sort="${order.direction}"` : ""}>
         <button id="scouting-sort-${column.key}" class="column-sort-button" type="button" data-action="scouting-sort" data-field="${column.key}"
           aria-label="Sort by ${column.title} across all results">${column.short}</button><span class="column-sort-indicator" aria-hidden="true"></span></th>`).join("")}</tr></thead>
-      <tbody>${rows.map(({ person, changes }) => `<tr><td>${playerName(person)}</td><td>${positions(person)}</td>
+      <tbody>${rows.map(({ person, changes, seasons }) => `<tr><td>${playerName(person)}</td><td>${positions(person)}</td>
         <td class="stat-col">${showNumber(person.age)}</td><td class="stat-col">${playerOvr(person.overall)}</td>
+        <td class="stat-col number" id="scouting-season-${person.id}">${seasons === undefined ? "…" : showNumber(seasons)}</td>
         ${ATTRIBUTES.map(({ key }) => `<td class="stat-col attribute-number">${showNumber(person.attributes[key])}</td>`).join("")}
         ${changesColumns.map(({ change }) => `<td class="stat-col">${showGain(getGain(changes, change))}</td>`).join("")}
       </tr>`).join("")}</tbody>
-    </table></div>`;
+    </table></div>${scoutingSeasonStatus(search, rows)}`;
 }
 
 function rankedResults(search) {
@@ -627,8 +697,9 @@ function rankedResults(search) {
   return `<section class="panel" id="scouting-results" tabindex="-1" aria-labelledby="scouting-results-title">
     <div class="panel-heading"><div><h2 id="scouting-results-title">Database results</h2>
     <p class="heading-meta">${period} · ${esc(search.order.title)} · All results</p></div></div>
-    ${scoutingTable(done ? rows : [], search.criteria.field)}
+    ${scoutingTable(done ? rows : [], search)}
     <div class="scouting-status"><p id="rank-progress" role="status">${esc(status)}</p>
+    ${search.request && (search.order.key === "seasons" || hasSeasonBounds(search.criteria)) ? '<p id="rank-season-progress">Checking season histories…</p>' : ""}
     ${done ? "" : search.request ? '<button class="button" data-action="scouting-pause">Pause search</button>' :
       '<button class="button" data-action="scouting-continue">Resume search</button>'}</div>${pager}</section>`;
 }
@@ -644,9 +715,10 @@ function renderDatabase() {
   const onLastPage = search.page === search.pages.length - 1;
   const canContinue = onLastPage && search.more && rows.length < SCOUTING_PAGE_SIZE;
   const hasNext = !onLastPage || (rows.length === SCOUTING_PAGE_SIZE && (search.more || search.carry.length > 0));
-  const status = busy ? "Checking players and their progression…" : error || (canContinue ? `${showNumber(search.checked)} players checked so far.` : "");
+  const status = busy ? (hasSeasonBounds(search.criteria) ? "Checking season histories…" : "Checking players and their progression…")
+    : error || (canContinue ? `${showNumber(search.checked)} players checked so far.` : "");
   const order = scouting.order;
-  const table = rows.length || busy ? scoutingTable(rows, search.criteria.field) : "";
+  const table = rows.length || busy ? scoutingTable(rows, search) : "";
   const body = table + (busy && !rows.length ? loading("Loading database results") :
     !table && !status ? notice("No matching players", "Try changing the filters.", { symbol: "search" }) : "");
 
@@ -656,7 +728,8 @@ function renderDatabase() {
         <p class="heading-meta" role="status">${rows.length ? `${showNumber(rows.length)} ${rows.length === 1 ? "player" : "players"} · ` : ""}${period}</p></div>
         ${order ? `<p class="heading-meta" role="status">${order.title} · All results</p>` : ""}</div>
       ${body}
-      ${status ? `<div class="scouting-status"><p role="status">${esc(status)}</p>
+      ${status ? `<div class="scouting-status"><p id="scouting-page-status" role="status">${esc(status)}</p>
+        ${busy && hasSeasonBounds(search.criteria) ? '<button class="button" type="button" data-action="scouting-pause">Pause search</button>' : ""}
         ${!busy && (error || canContinue) ? `<button class="button" type="button" data-action="scouting-continue">${error ? "Try again" : "Continue search"}</button>` : ""}</div>` : ""}
       ${rows.length || search.page > 0 ? `<div class="table-footer">
         <span>Page ${showNumber(search.page + 1)}</span>
@@ -670,6 +743,7 @@ function renderDatabase() {
 function changeScoutingPage(step) {
   const search = scouting.search;
   if (search.request) return;
+  stopScoutingSeasonRead(search);
   search.page += step;
   if (search.ranked) {
     void loadRankedPlayers(search);
@@ -1504,9 +1578,10 @@ function renderPlayer(id) {
   const person = detail.value || playerHint(id);
   const top = breadcrumb("Players", "#/players", person?.name || "Player " + id);
   if (!person) return top + `<section class="panel section-gap">${detail.status === "loading" ? loading("Loading player profile") : loadError(detail, "Player couldn't be loaded")}</section>`;
-  const initial = history.value?.find(event => event.reason === "INITIAL")?.values;
-  const startingAge = number(initial?.age);
-  const seasons = startingAge !== null && person.age !== null ? Math.max(1, person.age - startingAge + 1) : null;
+  const release = canVerifyRelease(person) ? resource("first-release:" + id + ":" + person.ownedSince,
+    () => packedThisSeason(person), agencyRefreshMs) : null;
+  const seasons = !release || release.status === "ready"
+    ? seasonsInMfl(person, initialPlayerAge(history.value), release?.value) : null;
   const points = ovrPoints(history.value || []);
   const improvement = points.length > 1 ? points.at(-1).value - points[0].value : null;
   return top + profileHero(person) +
@@ -1514,7 +1589,7 @@ function renderPlayer(id) {
     `<div class="metric-grid" aria-label="Player career summary">
       ${metric("Current OVR", playerOvr(person.overall), "stars")}
       ${metric("Recorded OVR change", showGain(improvement), "trending_up")}
-      ${metric("Seasons in MFL", showNumber(seasons), "calendar_month")}
+      ${metric("Seasons in MFL", showNumber(seasons), "calendar_month", release?.status === "error" ? "Season check unavailable. Reload to retry." : "")}
     </div>
     <div class="profile-columns">${historyPanel(history)}${attributesPanel(person)}</div>
     ${matchesPanel(matches, id)}`;
@@ -2077,6 +2152,10 @@ document.addEventListener("click", event => {
       else void fillScoutingPage(scouting.search);
       render(true);
       break;
+    case "retry-scouting-seasons":
+      stopScoutingSeasonRead(scouting.search);
+      render(true);
+      break;
     case "scouting-page":
       changeScoutingPage(Number(button.dataset.step));
       break;
@@ -2112,7 +2191,7 @@ main.addEventListener("submit", event => {
   event.preventDefault();
   const values = Object.fromEntries(new FormData(event.target));
   scouting.draft = values;
-  const invalid = SCOUTING_RANGES.find(({ key }) => {
+  const invalid = [...SCOUTING_RANGES, SCOUTING_SEASONS].find(({ key }) => {
     const min = values[key + "Min"];
     const max = values[key + "Max"];
     return min !== "" && max !== "" && Number(min) > Number(max);
@@ -2147,7 +2226,10 @@ window.addEventListener("hashchange", () => {
   priceLookup.draft = null;
   priceLookup.error = "";
   const route = getRoute();
-  if (route.section !== "database" && scouting.search?.ranked) scouting.search.request?.abort();
+  if (route.section !== "database") {
+    scouting.search?.request?.abort();
+    stopScoutingSeasonRead(scouting.search);
+  } else refreshScoutingRollover();
   const feed = resources.get(marketplaceFeedKey);
   if (route.section === "marketplace" && !route.id && feed?.status === "ready" && Date.now() - feed.loadedAt >= listingRefreshMs) {
     clearMarketplaceFeed();
@@ -2156,11 +2238,25 @@ window.addEventListener("hashchange", () => {
   window.scrollTo(0, 0);
   main.focus({ preventScroll: true });
 });
-function refreshVisibleAgency() {
-  if (!document.hidden && ["players", "clubs", "progression"].includes(getRoute().section)) render(true);
+function refreshScoutingRollover() {
+  const search = scouting.search;
+  if (!search?.rolloverAt) return;
+  currentMflRollover().then(day => {
+    if (scouting.search === search && getRoute().section === "database" && day !== search.rolloverAt) {
+      startScoutingSearch(search.criteria);
+      render(true);
+    }
+  }).catch(() => {});
 }
-document.addEventListener("visibilitychange", refreshVisibleAgency);
-window.setInterval(refreshVisibleAgency, agencyRefreshMs);
+
+function refreshVisibleData() {
+  if (document.hidden) return;
+  const { section } = getRoute();
+  if (section === "database") refreshScoutingRollover();
+  else if (["players", "clubs", "progression"].includes(section)) render(true);
+}
+document.addEventListener("visibilitychange", refreshVisibleData);
+window.setInterval(refreshVisibleData, agencyRefreshMs);
 document.addEventListener("touchline-themechange", () => {
   const canvas = main.querySelector("canvas[data-points]");
   if (canvas) drawChart(canvas, JSON.parse(canvas.dataset.points));
