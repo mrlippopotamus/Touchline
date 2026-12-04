@@ -1,11 +1,12 @@
 import {
   ATTRIBUTES, MARKETPLACE_LISTING_LIMIT, MATCH_PAGE_SIZE, POSITIONS, SAMPLE_WALLET, SCOUTING_PAGE_SIZE, SCOUTING_RANGES, club, clubPlayers,
-  clubMatches, clubMatchStats, clubPlayerGains, clubProgressionHistories, clubTrainingCoaches,
+  clubHistoryPage, clubMatches, clubMatchStats, clubPlayerGains, clubProgressionHistories, clubTrainingCoaches,
   experienceHistory, formationPositions, hasScoutMatchStats, headToHeadMatches, matchPage, normaliseAddress, number,
-  latestPlayerListings, lowestPreviousListing, opponentMatchReports, opponentRecentMatches,
+  comparableAskingPrices, latestPlayerListings, lowestPreviousListing, opponentMatchReports, opponentRecentMatches,
   opponentStandings, player, playerListing, playerProgressions, previousListingPage, readable,
   recentProgressionSources, scoutingBatch, walletClubs, walletPlayers, walletProgression,
 } from "./mfl.js";
+import { startRanking, indexBatch, rankingPage } from "./scouting-index.js";
 import { readFormationMatrix } from "./matrix-data.js";
 import { buildMatchPlan } from "./scout-plan.js";
 import { connectWallet, disconnectWallet, recordWalletLookup, watchWallet } from "./wallet.js";
@@ -21,6 +22,7 @@ const clubMatchPageSize = 5;
 const clubMatchRefreshMs = 5 * 60 * 1000;
 const scoutMatchCount = 5;
 const recentProgressionRefreshMs = 5 * 60 * 1000;
+const agencyRefreshMs = 5 * 60 * 1000;
 const clubTrainingRefreshMs = 5 * 60 * 1000;
 const listingRefreshMs = 60 * 1000;
 const clubSections = { results: "Results", schedule: "Upcoming matches", squad: "Squad", training: "Training" };
@@ -328,6 +330,7 @@ function playerList(players, scope, title, emptyMessage) {
   if (state.sort === "name") sorted.sort((a, b) => a.name.localeCompare(b.name));
   else if (state.sort === "youngest") sorted.sort((a, b) => (a.age ?? Infinity) - (b.age ?? Infinity) || sortByRating(a, b));
   else sorted.sort(sortByRating);
+  state.page = Math.min(state.page, Math.max(0, Math.ceil(sorted.length / pageSize) - 1));
   const visible = sorted.slice(state.page * pageSize, (state.page + 1) * pageSize);
   const attrs = ATTRIBUTES.filter(attribute => attribute.key !== "goalkeeping");
   return `<section class="panel" aria-label="${esc(title)}">
@@ -356,7 +359,8 @@ function playerList(players, scope, title, emptyMessage) {
 }
 
 function renderPlayers() {
-  const entry = resource("wallet-players:" + wallet.address, () => walletPlayers(wallet.address));
+  const address = wallet.address;
+  const entry = resource("wallet-players:" + address, () => walletPlayers(address), agencyRefreshMs);
   const hero = pageHero("Players", "Explore the players owned by a Flow wallet.");
   if (entry.status !== "ready") return hero + `<section class="panel section-gap">${entry.status === "loading" ? loading("Loading MFL players") : loadError(entry, "Players couldn't be loaded")}</section>`;
   const roster = entry.value;
@@ -415,7 +419,7 @@ function clubGroup(title, id, clubs, query, controls = "") {
 
 function walletClubResource() {
   const address = wallet.address;
-  return resource("wallet-clubs:" + address, () => walletClubs(address));
+  return resource("wallet-clubs:" + address, () => walletClubs(address), agencyRefreshMs);
 }
 
 function renderClubs() {
@@ -445,14 +449,65 @@ function getGain(changes, field) {
 
 function startScoutingSearch(criteria = scouting.draft) {
   scouting.search?.request?.abort();
+  clearTimeout(scouting.search?.retryTimer);
+  if (scouting.order?.change && scouting.order.change !== "overall" && scouting.order.change !== criteria.field) scouting.order = null;
   const order = scouting.order;
-  if (order?.change && order.change !== "overall" && order.change !== criteria.field) scouting.order = null;
-  scouting.search = {
-    criteria: { ...criteria }, order: order?.remoteField ? order : null, seen: new Set(),
-    pages: [{ rows: [], error: "" }], page: 0,
+  const ranked = Boolean(order?.change || (order?.key === "position" && criteria.position));
+  const search = {
+    criteria: { ...criteria }, order, ranked, seen: new Set(), pages: [{ rows: [], error: "" }], page: 0,
     cursor: "", more: true, carry: [], checked: 0, request: null,
   };
-  void fillScoutingPage(scouting.search);
+  scouting.search = search;
+  if (ranked) void loadRankedPlayers(search);
+  else void fillScoutingPage(search);
+}
+
+async function loadRankedPlayers(search) {
+  if (search.request) return;
+  const request = new AbortController();
+  search.request = request;
+  search.error = "";
+  search.paused = false;
+  try {
+    search.scan = await startRanking(search.criteria);
+    while (!search.scan.done) {
+      if (request.signal.aborted || getRoute().section !== "database" || document.hidden) break;
+      const batch = await scoutingBatch(search.criteria, search.scan.cursor, request.signal, null, !search.scan.cursor);
+      if (request.signal.aborted) break;
+      const next = await indexBatch(search.scan, batch, search.criteria);
+      if (!next) throw new Error("This ranking expired. Apply the filters again.");
+      search.scan = next;
+      const status = document.getElementById("rank-progress");
+      if (status && scouting.search === search) status.textContent = rankingProgress(search);
+    }
+    if (request.signal.aborted || !search.scan.done) search.paused = true;
+    else {
+      search.page = Math.min(search.page, Math.max(0, Math.ceil(search.scan.count / SCOUTING_PAGE_SIZE) - 1));
+      search.rows = await rankingPage(search.scan, search.order, search.page);
+    }
+  } catch (error) {
+    if (request.signal.aborted) search.paused = true;
+    else {
+      search.error = error.message || "The ranking could not be loaded.";
+      if (error.status === 429) {
+        search.retryTimer = setTimeout(() => {
+          if (scouting.search === search && !search.paused && !document.hidden && getRoute().section === "database") {
+            void loadRankedPlayers(search);
+            render(true);
+          }
+        }, Math.max(1000, error.retryAt - Date.now()));
+      }
+    }
+  } finally {
+    search.request = null;
+    if (scouting.search === search && getRoute().section === "database") render(true);
+  }
+}
+
+function rankingProgress(search) {
+  const scan = search.scan;
+  const count = showNumber(scan?.checked ?? 0);
+  return count + (scan?.total != null ? " of " + showNumber(scan.total) : "") + " players checked";
 }
 
 async function fillScoutingPage(search) {
@@ -535,19 +590,6 @@ function scoutingColumns(field) {
   return [...scoutingPlayerColumns, ...changes];
 }
 
-function sortScoutingRows(rows) {
-  const order = scouting.order;
-  if (!order || order.remoteField) return rows;
-  const value = order.change ? row => getGain(row.changes, order.change) : row => row.person.positions[0] ?? null;
-  const direction = order.direction === "ascending" ? 1 : -1;
-  return [...rows].sort((first, second) => {
-    const a = value(first);
-    const b = value(second);
-    if (a == null || b == null) return Number(a == null) - Number(b == null);
-    return direction * (typeof a === "string" ? a.localeCompare(b) : a - b);
-  });
-}
-
 function scoutingTable(rows, field) {
   const columns = scoutingColumns(field);
   const changesColumns = columns.filter(column => column.change);
@@ -557,8 +599,8 @@ function scoutingTable(rows, field) {
       <caption class="visually-hidden">Players and rating changes in the selected period</caption>
       <thead><tr>${columns.map((column, index) => `<th scope="col"${index > 1 ? ' class="stat-col"' : ""}${column.key === order?.key ? ` aria-sort="${order.direction}"` : ""}>
         <button id="scouting-sort-${column.key}" class="column-sort-button" type="button" data-action="scouting-sort" data-field="${column.key}"
-          aria-label="Sort by ${column.title} ${column.remoteField ? "across results" : "on this page"}">${column.short}</button><span class="column-sort-indicator" aria-hidden="true"></span></th>`).join("")}</tr></thead>
-      <tbody>${sortScoutingRows(rows).map(({ person, changes }) => `<tr><td>${playerName(person)}</td><td>${positions(person)}</td>
+          aria-label="Sort by ${column.title} across all results">${column.short}</button><span class="column-sort-indicator" aria-hidden="true"></span></th>`).join("")}</tr></thead>
+      <tbody>${rows.map(({ person, changes }) => `<tr><td>${playerName(person)}</td><td>${positions(person)}</td>
         <td class="stat-col">${showNumber(person.age)}</td><td class="stat-col">${playerOvr(person.overall)}</td>
         ${ATTRIBUTES.map(({ key }) => `<td class="stat-col attribute-number">${showNumber(person.attributes[key])}</td>`).join("")}
         ${changesColumns.map(({ change }) => `<td class="stat-col">${showGain(getGain(changes, change))}</td>`).join("")}
@@ -566,9 +608,30 @@ function scoutingTable(rows, field) {
     </table></div>`;
 }
 
+function rankedResults(search) {
+  const rows = search.rows ?? [];
+  const size = search.scan?.count ?? 0;
+  const done = search.scan?.done && !search.request && !search.error;
+  const status = search.error || (done ? showNumber(size) + " matching players · Ranked " + listingTime.format(search.scan.updatedAt)
+    : (search.paused ? "Paused · " : "") + rankingProgress(search));
+  const pager = done && size > SCOUTING_PAGE_SIZE ? `<div class="table-footer"><span>Page ${search.page + 1} of ${Math.ceil(size / SCOUTING_PAGE_SIZE)}</span>
+    <div class="page-actions"><button class="button" data-action="scouting-page" data-step="-1" ${search.page ? "" : "disabled"}>Previous</button>
+    <button class="button" data-action="scouting-page" data-step="1" ${(search.page + 1) * SCOUTING_PAGE_SIZE < size ? "" : "disabled"}>Next 50</button></div></div>` : "";
+  const period = scoutingPeriods.find(([id]) => id === search.criteria.interval)[1];
+  return `<section class="panel" id="scouting-results" tabindex="-1" aria-labelledby="scouting-results-title">
+    <div class="panel-heading"><div><h2 id="scouting-results-title">Database results</h2>
+    <p class="heading-meta">${period} · ${esc(search.order.title)} · All results</p></div></div>
+    ${scoutingTable(done ? rows : [], search.criteria.field)}
+    <div class="scouting-status"><p id="rank-progress" role="status">${esc(status)}</p>
+    ${done ? "" : search.request ? '<button class="button" data-action="scouting-pause">Pause search</button>' :
+      '<button class="button" data-action="scouting-continue">Resume search</button>'}</div>${pager}</section>`;
+}
+
 function renderDatabase() {
   if (!scouting.search) startScoutingSearch();
   const search = scouting.search;
+  const intro = pageHero("Database", "Search PlayMFL players and compare rating changes.", false) + scoutingFilters();
+  if (search.ranked) return intro + rankedResults(search);
   const { rows, error } = search.pages[search.page];
   const period = scoutingPeriods.find(([key]) => key === search.criteria.interval)[1];
   const busy = Boolean(search.request);
@@ -581,11 +644,11 @@ function renderDatabase() {
   const body = table + (busy && !rows.length ? loading("Loading database results") :
     !table && !status ? notice("No matching players", "Try changing the filters.", { symbol: "search" }) : "");
 
-  return pageHero("Database", "Search PlayMFL players and compare rating changes.", false) + scoutingFilters() +
+  return intro +
     `<section class="panel" id="scouting-results" tabindex="-1" aria-labelledby="scouting-results-title" aria-busy="${busy}">
       <div class="panel-heading"><div><h2 id="scouting-results-title">Database results</h2>
         <p class="heading-meta" role="status">${rows.length ? `${showNumber(rows.length)} ${rows.length === 1 ? "player" : "players"} · ` : ""}${period}</p></div>
-        ${order ? `<p class="heading-meta" role="status">${order.title} · ${order.remoteField ? "All results" : "This page"}</p>` : ""}</div>
+        ${order ? `<p class="heading-meta" role="status">${order.title} · All results</p>` : ""}</div>
       ${body}
       ${status ? `<div class="scouting-status"><p role="status">${esc(status)}</p>
         ${!busy && (error || canContinue) ? `<button class="button" type="button" data-action="scouting-continue">${error ? "Try again" : "Continue search"}</button>` : ""}</div>` : ""}
@@ -602,7 +665,9 @@ function changeScoutingPage(step) {
   const search = scouting.search;
   if (search.request) return;
   search.page += step;
-  if (search.page === search.pages.length) {
+  if (search.ranked) {
+    void loadRankedPlayers(search);
+  } else if (search.page === search.pages.length) {
     search.pages.push({ rows: search.carry.splice(0), error: "" });
     void fillScoutingPage(search);
   }
@@ -620,7 +685,7 @@ function changeScoutingOrder(key) {
   const firstDirection = ["name", "position", "age"].includes(key) ? "ascending" : "descending";
   const direction = current?.key === key ? (current.direction === "ascending" ? "descending" : "ascending") : firstDirection;
   scouting.order = { ...column, direction };
-  if (column.remoteField) startScoutingSearch(criteria);
+  startScoutingSearch(criteria);
   render(true);
 }
 
@@ -708,8 +773,8 @@ function recentProgressionPanel(address, players) {
 
 function renderProgression() {
   const address = wallet.address;
-  const players = resource("wallet-players:" + address, () => walletPlayers(address));
-  const progression = resource("wallet-progression:" + address, () => walletProgression(address));
+  const players = resource("wallet-players:" + address, () => walletPlayers(address), agencyRefreshMs);
+  const progression = resource("wallet-progression:" + address, () => walletProgression(address), agencyRefreshMs);
   const hero = pageHero("Progression", "Track recent and all-time attribute gains across the wallet’s players.");
   const overview = hero + recentProgressionPanel(address, players);
   const error = [players, progression].find(entry => entry.status === "error");
@@ -723,6 +788,7 @@ function renderProgression() {
   const best = allGains.length ? Math.max(...allGains) : null;
   const filtered = rows.filter(row => matchesSearch(row.person, state.query));
   filtered.sort((a, b) => (getGain(b.changes, state.field) ?? -Infinity) - (getGain(a.changes, state.field) ?? -Infinity) || sortByRating(a.person, b.person));
+  state.page = Math.min(state.page, Math.max(0, Math.ceil(filtered.length / pageSize) - 1));
   const visible = filtered.slice(state.page * pageSize, (state.page + 1) * pageSize);
   const columns = [...gainFields.filter(field => field.key !== state.field)];
   const activeField = gainFields.find(field => field.key === state.field);
@@ -1142,21 +1208,27 @@ function clubMatchPanel(id, view, detail) {
     body = loading("Loading club details");
   } else {
     const scope = "club-" + view + ":" + id;
-    const entry = resource(scope, () => clubMatches(detail.value.squadIds, upcoming), clubMatchRefreshMs);
+    const entry = resource(scope, () => upcoming ? clubMatches(detail.value.squadIds, true) : clubHistoryPage(detail.value.squadIds),
+      !upcoming && filterFor(scope).page > 0 ? Infinity : clubMatchRefreshMs);
+    const matches = upcoming ? entry.value : entry.value?.matches;
     if (entry.status === "error") body = loadError(entry, upcoming ? "Schedule couldn't be loaded" : "Results couldn't be loaded");
     else if (entry.status === "loading") body = loading(upcoming ? "Loading upcoming matches" : "Loading results");
-    else if (!entry.value.length) {
+    else if (!matches.length && !entry.value.more) {
       body = upcoming
         ? notice("No upcoming matches", "MFL has no fixtures scheduled for this club.", { symbol: "calendar_month" })
         : notice("No match results", "MFL has no finished matches for this club.", { symbol: "sports_soccer" });
     } else {
       const state = filterFor(scope);
-      const page = Math.min(state.page, Math.ceil(entry.value.length / clubMatchPageSize) - 1);
+      const page = Math.min(state.page, Math.max(0, Math.ceil(matches.length / clubMatchPageSize) - 1));
       state.page = page;
-      const visible = entry.value.slice(page * clubMatchPageSize, (page + 1) * clubMatchPageSize);
+      const visible = matches.slice(page * clubMatchPageSize, (page + 1) * clubMatchPageSize);
       body = `<ol class="club-match-list" tabindex="-1">${visible.map(match =>
         clubMatchCard(match, id, upcoming, detail.value.squadIds, state.scoutingMatch === match.id)).join("")}</ol>
-        ${pagination(entry.value.length, page, scope, clubMatchPageSize)}`;
+        ${pagination(matches.length, page, scope, clubMatchPageSize)}
+        ${!upcoming && entry.value.more && (page + 1) * clubMatchPageSize >= matches.length ? `<div class="table-footer">
+          <span role="status">${esc(entry.pageError || "")}</span>
+          <button id="earlier-club-results" class="button" type="button" data-action="earlier-club-results" data-id="${id}"${entry.loadingMore ? " disabled" : ""}>
+          ${entry.loadingMore ? "Loading…" : "Load earlier matches"}</button></div>` : ""}`;
     }
   }
   return `<section class="panel club-match-panel" aria-label="${title}">${heading}${body}</section>`;
@@ -1259,7 +1331,7 @@ function renderClub(id, view) {
   const savedTeams = walletClubResource().value ?? [];
   const known = savedTeams.find(team => team.id === id);
   const detail = known && (view === "squad" || view === "training" || known.squadIds.length)
-    ? { status: "ready", value: known } : resource("club:" + id, () => club(id));
+    ? { status: "ready", value: known } : resource("club:" + id, () => club(id), agencyRefreshMs);
   const team = detail.value || known;
   const title = team?.name || "Club " + id;
   const options = savedTeams.map(team => [team.id, team.name]).sort((a, b) => a[1].localeCompare(b[1]));
@@ -1278,7 +1350,7 @@ function renderClub(id, view) {
     return header + `<section class="panel">${body}</section>`;
   }
   if (view !== "squad") return header + clubMatchPanel(id, view, detail);
-  const roster = resource("club-roster:" + id, () => clubPlayers(id));
+  const roster = resource("club-roster:" + id, () => clubPlayers(id), agencyRefreshMs);
   return header + (detail.status === "error" ? `<div class="panel section-gap">${loadError(detail, "Club details couldn't be loaded")}</div>` : "") +
     `<div class="club-roster">${roster.status === "ready" ? playerList(roster.value, "club-" + id, "Club squad", "MFL lists no players in this club’s squad.") :
       `<section class="panel">${roster.status === "loading" ? loading("Loading club squad") : loadError(roster, "Squad couldn't be loaded")}</section>`}
@@ -1418,9 +1490,9 @@ function matchesPanel(entry, id) {
 }
 
 function renderPlayer(id) {
-  const detail = resource("player:" + id, () => player(id));
-  const history = resource("history:" + id, () => experienceHistory(id));
-  const matches = resource("matches:" + id, () => matchPage(id));
+  const detail = resource("player:" + id, () => player(id), agencyRefreshMs);
+  const history = resource("history:" + id, () => experienceHistory(id), agencyRefreshMs);
+  const matches = resource("matches:" + id, () => matchPage(id), agencyRefreshMs);
   const person = detail.value || playerHint(id);
   const top = breadcrumb("Players", "#/players", person?.name || "Player " + id);
   if (!person) return top + `<section class="panel section-gap">${detail.status === "loading" ? loading("Loading player profile") : loadError(detail, "Player couldn't be loaded")}</section>`;
@@ -1443,6 +1515,30 @@ function renderPlayer(id) {
 function listingDate(timestamp) {
   if (!timestamp) return "—";
   return `<time datetime="${new Date(timestamp).toISOString()}">${esc(listingTime.format(timestamp))}</time>`;
+}
+
+function comparablePricesPanel(entry) {
+  let body;
+  if (entry.status === "loading") body = '<p class="heading-meta" role="status">Checking active PlayMFL listings…</p>';
+  else if (entry.status === "error") {
+    body = `<p class="heading-meta" role="status">${esc(entry.error)}</p>
+      <button class="button" type="button" data-action="retry" data-key="${esc(entry.key)}" aria-label="Retry comparable asking prices">Try again</button>`;
+  } else if (!entry.value) {
+    body = '<p class="heading-meta">Age, primary position and OVR are needed for a comparison.</p>';
+  } else {
+    const { position, ageMin, ageMax, overallMin, overallMax, count, median, low, high } = entry.value;
+    const scope = `${position} as primary position · Ages ${ageMin}–${ageMax} · ${overallMin}–${overallMax} OVR`;
+    const sample = count ? `${showNumber(count)} comparable ${count === 1 ? "player" : "players"} listed` : "No comparable active listings found";
+    const range = count && (low === high ? priceFormat.format(low) : priceFormat.format(low) + " – " + priceFormat.format(high));
+    body = `<p class="heading-meta">${esc(scope)}</p><p class="heading-meta" role="status">${sample}</p>
+      ${count ? `<dl class="comparable-values">
+        <div><dt>Median asking price</dt><dd class="listing-amount number" id="comparable-median">${esc(priceFormat.format(median))}</dd></div>
+        <div><dt>Asking price range</dt><dd class="listing-amount number" id="comparable-range">${esc(range)}</dd></div>
+      </dl>` : ""}`;
+  }
+  return `<section class="panel-heading listing-comparison" aria-labelledby="comparable-prices-heading">
+    <h2 id="comparable-prices-heading">Comparable asking prices</h2>${body}
+  </section>`;
 }
 
 function previousPricesPanel(profile, entry, currentId) {
@@ -1579,11 +1675,13 @@ function renderLatestListings() {
         <th scope="col">Listed</th></tr></thead><tbody>
       ${listings.map(listing => {
         const { profile, current } = listing;
+        const amount = priceFormat.format(current.price);
         return `<tr>
           <th scope="row">${playerName(profile)}</th><td>${positions(profile)}</td>
           <td class="stat-col">${showNumber(profile.age)}</td><td class="stat-col">${playerOvr(profile.overall)}</td>
           <td>${progression.status === "loading" ? '<span class="muted">Checking…</span>' : marketplaceGrowth(progression.value?.[profile.id])}</td>
-          <td><a class="inline-link number" href="#/marketplace/${profile.id}" title="View listing price history">${esc(priceFormat.format(current.price))}</a></td>
+          <td><a class="inline-link marketplace-ask" href="#/marketplace/${profile.id}" aria-label="${esc(amount)} · Compare asks for ${esc(profile.name)}">
+            <strong class="number">${esc(amount)}</strong><small>Compare asks</small></a></td>
           <td id="${marketplaceHistoryId(listing)}">${marketplacePreviousPrice(listing)}</td>
           <td>${listingDate(current.createdAt)}</td>
         </tr>`;
@@ -1605,25 +1703,33 @@ function renderMarketplace(id) {
     `<section class="panel section-gap" aria-label="Player ID lookup">${priceLookupForm(id)}</section>`;
   if (!id) return search + renderLatestListings();
   const back = '<p class="section-gap"><a class="text-button" href="#/marketplace">Back to latest listings</a></p>';
-  const detail = resource("listing-player:" + id, () => playerListing(id), listingRefreshMs);
+  const detail = resource("listing-player:" + id, () => {
+    resources.delete("listing-comparables:" + id);
+    return playerListing(id);
+  }, listingRefreshMs);
   if (detail.status !== "ready") {
     const body = detail.status === "loading"
       ? loading("Loading listing for player " + id, 2) : loadError(detail, "Player couldn't be loaded");
     return search + back + `<section class="panel section-gap" aria-label="Player listing">${body}</section>`;
   }
   const { profile, current, available } = detail.value;
+  const comparable = resource("listing-comparables:" + id, () => comparableAskingPrices(profile), listingRefreshMs);
   const previous = resource("listing-history:" + id, () => previousListingPage(profile), listingRefreshMs);
   const amount = current ? priceFormat.format(current.price) : available ? "Price unavailable" : "No active listing";
-  return search + back + `<section class="panel section-gap" aria-labelledby="current-price-heading">
-    <div class="panel-heading">
-      ${playerName(profile)}
+  return search + back + `<div class="panel section-gap listing-overview">
+    <section class="panel-heading listing-subject" aria-labelledby="current-price-heading">
+      <div>
+        ${playerName(profile)}
+        <p class="listing-facts">${positions(profile)}${profile.age != null ? `<span>Age ${showNumber(profile.age)}</span>` : ""}${playerOvr(profile.overall, true)}</p>
+      </div>
       <div class="current-listing-price">
         <h2 id="current-price-heading">Current asking price</h2>
         <p class="listing-amount number">${esc(amount)}</p>
         ${current?.createdAt ? `<p class="heading-meta">Listed ${listingDate(current.createdAt)}</p>` : ""}
       </div>
-    </div>
-  </section>` + previousPricesPanel(profile, previous, current?.id);
+    </section>
+    ${comparablePricesPanel(comparable)}
+  </div>` + previousPricesPanel(profile, previous, current?.id);
 }
 
 function drawChart(canvas, points) {
@@ -1705,7 +1811,14 @@ function drawChart(canvas, points) {
 
 function render(preserveFocus = false) {
   const active = document.activeElement;
-  const focusId = preserveFocus && main.contains(active) ? active.id : "";
+  const hadFocus = preserveFocus && main.contains(active);
+  const focusId = hadFocus ? active.id : "";
+  let focusAttributes;
+  if (hadFocus && !focusId) {
+    const attributes = ["href", "data-action", "data-scope", "data-step", "data-id", "aria-label", "name"];
+    const names = attributes.filter(name => active.hasAttribute(name));
+    if (names.length) focusAttributes = names.map(name => [name, active.getAttribute(name)]);
+  }
   const selection = focusId && active instanceof HTMLInputElement ? [active.selectionStart, active.selectionEnd] : null;
   const openTimeline = main.querySelector(".timeline")?.open;
   const scrollSelector = ".scouting-table-scroll, .marketplace-scroll";
@@ -1743,8 +1856,9 @@ function render(preserveFocus = false) {
     chartObserver = new ResizeObserver(() => drawChart(canvas, points));
     chartObserver.observe(canvas);
   }
-  if (focusId) {
-    const control = document.getElementById(focusId);
+  if (focusId || focusAttributes) {
+    const control = focusId ? document.getElementById(focusId) : Array.from(main.getElementsByTagName(active.localName))
+      .find(element => focusAttributes.every(([name, value]) => element.getAttribute(name) === value));
     control?.focus({ preventScroll: true });
     if (control instanceof HTMLInputElement && selection?.[0] !== null && selection) {
       control.setSelectionRange(...selection);
@@ -1808,10 +1922,11 @@ function observeWallet() {
   if (watchingWallet) return;
   watchingWallet = true;
   watchWallet(address => {
-    if (connectedAddress === address) return;
+    if (connectedAddress === address && (wallet.mode !== "connected" || wallet.address === address)) return;
     connectedAddress = address;
-    if (!address && wallet.mode === "connected") chooseWallet(SAMPLE_WALLET, "sample");
-    else render(true);
+    if (wallet.mode === "connected" && wallet.address !== address) {
+      chooseWallet(address || SAMPLE_WALLET, address ? "connected" : "sample");
+    } else render(true);
   }).catch(() => { watchingWallet = false; });
 }
 
@@ -1845,6 +1960,34 @@ async function disconnect() {
     }
   } catch {
     showWalletError("The wallet could not be disconnected. Try again.");
+  }
+}
+
+async function loadEarlierClubResults(id) {
+  const scope = "club-results:" + id;
+  const entry = resources.get(scope);
+  if (!entry?.value?.more || entry.loadingMore) return;
+  entry.loadingMore = true;
+  entry.pageError = "";
+  const previousCount = entry.value.matches.length;
+  render(true);
+  try {
+    const next = await clubHistoryPage([], entry.value);
+    if (resources.get(scope) !== entry) return;
+    entry.value = next;
+    entry.loadedAt = Date.now();
+    if (next.matches.length > previousCount) {
+      filterFor(scope).page = Math.floor(previousCount / clubMatchPageSize);
+    }
+  } catch (error) {
+    entry.pageError = error.message;
+  } finally {
+    entry.loadingMore = false;
+    const page = getRoute();
+    if (resources.get(scope) === entry && page.section === "clubs" && page.id === id && page.view === "results") {
+      render(true);
+      (document.getElementById("earlier-club-results") ?? main.querySelector(".club-match-list"))?.focus({ preventScroll: true });
+    }
   }
 }
 
@@ -1915,6 +2058,10 @@ document.addEventListener("click", event => {
       chooseWallet(SAMPLE_WALLET, "sample");
       break;
     case "retry":
+      if (button.dataset.key === "recent-progression:" + wallet.address) {
+        resources.delete("wallet-players:" + wallet.address);
+        resources.delete("wallet-progression:" + wallet.address);
+      }
       resources.delete(button.dataset.key);
       render();
       break;
@@ -1954,6 +2101,9 @@ document.addEventListener("click", event => {
       }
       break;
     }
+    case "earlier-club-results":
+      void loadEarlierClubResults(button.dataset.id);
+      break;
     case "earlier-matches":
       loadEarlierMatches(button.dataset.id);
       break;
@@ -1978,8 +2128,13 @@ document.addEventListener("click", event => {
       startScoutingSearch();
       render(true);
       break;
+    case "scouting-pause":
+      scouting.search?.request?.abort();
+      break;
     case "scouting-continue":
-      void fillScoutingPage(scouting.search);
+      clearTimeout(scouting.search.retryTimer);
+      if (scouting.search.ranked) void loadRankedPlayers(scouting.search);
+      else void fillScoutingPage(scouting.search);
       render(true);
       break;
     case "scouting-page":
@@ -2052,6 +2207,7 @@ window.addEventListener("hashchange", () => {
   priceLookup.draft = null;
   priceLookup.error = "";
   const route = getRoute();
+  if (route.section !== "database" && scouting.search?.ranked) scouting.search.request?.abort();
   const feed = resources.get(marketplaceFeedKey);
   if (route.section === "marketplace" && !route.id && feed?.status === "ready" && Date.now() - feed.loadedAt >= listingRefreshMs) {
     clearMarketplaceFeed();
@@ -2060,11 +2216,11 @@ window.addEventListener("hashchange", () => {
   window.scrollTo(0, 0);
   main.focus({ preventScroll: true });
 });
-function refreshVisibleProgression() {
-  if (!document.hidden && getRoute().section === "progression") render(true);
+function refreshVisibleAgency() {
+  if (!document.hidden && ["players", "clubs", "progression"].includes(getRoute().section)) render(true);
 }
-document.addEventListener("visibilitychange", refreshVisibleProgression);
-window.setInterval(refreshVisibleProgression, recentProgressionRefreshMs);
+document.addEventListener("visibilitychange", refreshVisibleAgency);
+window.setInterval(refreshVisibleAgency, agencyRefreshMs);
 document.addEventListener("touchline-themechange", () => {
   const canvas = main.querySelector("canvas[data-points]");
   if (canvas) drawChart(canvas, JSON.parse(canvas.dataset.points));

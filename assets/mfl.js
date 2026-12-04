@@ -6,6 +6,8 @@ const CLUB_HISTORY_PAGE_SIZE = 100;
 const SCOUT_HISTORY_LIMIT = 14;
 const LISTING_PAGE_SIZE = 50;
 const previousListingStatuses = ["CANCELED", "EXPIRED", "MISSING_PLAYER"];
+const activeListingFilters = { type: "PLAYER", view: "full", marketplace: "mfl", status: "AVAILABLE" };
+const minimumComparablePlayers = 5;
 export const MATCH_PAGE_SIZE = 25;
 export const SCOUTING_PAGE_SIZE = 50;
 export const MARKETPLACE_LISTING_LIMIT = 20;
@@ -159,8 +161,9 @@ async function get(path, params, signal) {
     throw new Error("Unable to reach MFL. Check your connection and try again.");
   }
   if (response.status === 429) {
-    const wait = Number(response.headers.get("Retry-After")) || 30;
-    retryAt = Date.now() + 1000 * Math.max(1, wait);
+    const wait = response.headers.get("Retry-After");
+    const until = wait && /^\d+$/.test(wait) ? Date.now() + 1000 * Number(wait) : Date.parse(wait);
+    retryAt = Math.max(Date.now() + 1000, Number.isFinite(until) ? until : Date.now() + 30_000);
     throw rateLimitError();
   }
   if (!response.ok) {
@@ -178,7 +181,7 @@ export async function playerProgressions(ids, interval, signal) {
   return progressions;
 }
 
-export async function scoutingBatch(filters, cursor, signal, order) {
+export async function scoutingBatch(filters, cursor, signal, order, withCount = false) {
   const params = { limit: SCOUTING_PAGE_SIZE };
   for (const { key } of SCOUTING_RANGES) {
     for (const bound of [key + "Min", key + "Max"]) {
@@ -186,20 +189,36 @@ export async function scoutingBatch(filters, cursor, signal, order) {
     }
   }
   if (filters.position) params.positions = filters.position;
-  if (cursor) params.beforePlayerId = cursor;
-  if (order) {
+  // MFL supports filtering by primary position. Traverse those groups in order to
+  // return a globally sorted first page without reading the entire database.
+  const byPosition = order?.key === "position";
+  const positions = byPosition ? [...POSITIONS].sort() : [];
+  if (byPosition && order.direction === "descending") positions.reverse();
+  let group, before = cursor;
+  if (byPosition) {
+    [group, before] = cursor ? cursor.split(":") : [positions[0], ""];
+    params.positions = group;
+    params.onlyPrimaryPosition = true;
+  }
+  if (before) params.beforePlayerId = before;
+  if (withCount) params.withCount = true;
+  if (order?.remoteField) {
     params.sorts = "metadata." + order.remoteField;
     params.sortsOrders = order.direction === "ascending" ? "ASC" : "DESC";
   }
-  const players = list(await get("/players", params, signal), "items", "players", "data", "value").map(toPlayer);
-  if (!players.length) return { rows: [], cursor: "" };
+  const payload = await get("/players", params, signal);
+  const players = list(payload, "items", "players", "data", "value").map(toPlayer);
+  const total = Number.isSafeInteger(payload?.count) ? payload.count : null;
+  const nextGroup = byPosition ? positions[positions.indexOf(group) + 1] : null;
+  const afterGroup = nextGroup ? nextGroup + ":" : "";
+  if (!players.length) return { rows: [], cursor: afterGroup, total };
   if (players.length > SCOUTING_PAGE_SIZE) throw new Error("MFL returned an invalid player page. Try again.");
 
-  let previousId = cursor ? Number(cursor) : Infinity;
-  const seen = new Set([cursor]);
+  let previousId = before ? Number(before) : Infinity;
+  const seen = new Set([before]);
   for (const player of players) {
     const id = Number(player?.id);
-    if (!Number.isSafeInteger(id) || seen.has(player.id) || (!order && id >= previousId)) {
+    if (!player || !Number.isSafeInteger(id) || seen.has(player.id) || (!order?.remoteField && id >= previousId)) {
       throw new Error("MFL returned an invalid player page. Try again.");
     }
     seen.add(player.id);
@@ -213,7 +232,9 @@ export async function scoutingBatch(filters, cursor, signal, order) {
     }
     return { person, changes: changes ?? {} };
   });
-  return { rows, cursor: rows.length === SCOUTING_PAGE_SIZE ? players.at(-1).id : "" };
+  const last = players.at(-1).id;
+  const next = rows.length === SCOUTING_PAGE_SIZE ? (byPosition ? group + ":" + last : last) : afterGroup;
+  return { rows, cursor: next, total };
 }
 
 export async function walletPlayers(wallet) {
@@ -284,22 +305,75 @@ export async function playerListing(id) {
   return { profile, available, current: available ? priceListing(listing) : null };
 }
 
+function activePlayerListing(raw) {
+  if (raw?.status !== "AVAILABLE") return null;
+  const profile = toPlayer(raw.player);
+  const current = priceListing(raw);
+  return profile && current ? { profile, current } : null;
+}
+
 export async function latestPlayerListings() {
-  const raw = await get("/listings", {
-    type: "PLAYER", view: "full", marketplace: "mfl", status: "AVAILABLE", limit: MARKETPLACE_LISTING_LIMIT,
-  });
-  const listings = list(raw, "listings", "items", "data").flatMap(row => {
-    if (row?.status !== "AVAILABLE") return [];
-    const profile = toPlayer(row.player);
-    const current = priceListing(row);
-    return profile && current ? [{ profile, current }] : [];
-  }).sort((a, b) => (b.current.createdAt ?? 0) - (a.current.createdAt ?? 0));
+  const raw = await get("/listings", { ...activeListingFilters, limit: MARKETPLACE_LISTING_LIMIT });
+  const listings = list(raw, "listings", "items", "data").map(activePlayerListing).filter(Boolean)
+    .sort((a, b) => (b.current.createdAt ?? 0) - (a.current.createdAt ?? 0));
   const players = new Set();
   return listings.filter(({ profile }) => {
     if (players.has(profile.id)) return false;
     players.add(profile.id);
     return true;
   }).slice(0, MARKETPLACE_LISTING_LIMIT);
+}
+
+async function comparablePrices(target, criteria) {
+  const { position, ageMin, ageMax, overallMin, overallMax } = criteria;
+  const asks = new Map();
+  const cursors = new Set();
+  let beforeListingId;
+  for (;;) {
+    const raw = await get("/listings", {
+      ...activeListingFilters, positions: position, onlyPrimaryPosition: true, ageMin, ageMax, overallMin, overallMax,
+      limit: LISTING_PAGE_SIZE, ...(beforeListingId ? { beforeListingId } : {}),
+    });
+    const rows = list(raw, "listings", "items", "data");
+    for (const row of rows) {
+      const listing = activePlayerListing(row);
+      if (!listing) continue;
+      const { profile, current } = listing;
+      if (profile.id === target || profile.positions[0] !== position ||
+          profile.age == null || profile.age < ageMin || profile.age > ageMax ||
+          profile.overall == null || profile.overall < overallMin || profile.overall > overallMax) continue;
+      // Each player contributes their cheapest active ask once.
+      if (current.price < (asks.get(profile.id) ?? Infinity)) asks.set(profile.id, current.price);
+    }
+    if (rows.length < LISTING_PAGE_SIZE) break;
+    beforeListingId = recordId(rows.at(-1)?.listingResourceId);
+    if (!beforeListingId || cursors.has(beforeListingId)) throw new Error("PlayMFL could not advance to the next page of comparable listings.");
+    cursors.add(beforeListingId);
+  }
+  return [...asks.values()].sort((a, b) => a - b);
+}
+
+export async function comparableAskingPrices(profile) {
+  const { id, age, overall } = profile;
+  const position = profile.positions[0];
+  if (!POSITIONS.includes(position) || !Number.isInteger(age) || age < 1 || !Number.isInteger(overall) || overall < 0) return null;
+  function bounds(ageDistance, overallDistance) {
+    return {
+      position, ageMin: Math.max(1, age - ageDistance), ageMax: age + ageDistance,
+      overallMin: Math.max(0, overall - overallDistance), overallMax: overall + overallDistance,
+    };
+  }
+  let criteria = bounds(1, 2);
+  let prices = await comparablePrices(id, criteria);
+  if (prices.length < minimumComparablePlayers) {
+    criteria = bounds(2, 4);
+    prices = await comparablePrices(id, criteria);
+  }
+  const count = prices.length;
+  return {
+    ...criteria, count, low: prices[0] ?? null, high: prices.at(-1) ?? null,
+    median: count ? (prices[Math.floor((count - 1) / 2)] + prices[Math.floor(count / 2)]) / 2 : null,
+  };
 }
 
 export async function previousListingPage(profile, cursor, signal) {
@@ -416,19 +490,52 @@ function toClubMatch(raw) {
   };
 }
 
-export async function clubMatches(squadIds, upcoming) {
-  const filters = upcoming ? { upcoming: true, live: true } : { past: true };
-  const batches = await Promise.all(squadIds.map(async squadId =>
-    list(await get("/matches", { squadId, ...filters, limit: CLUB_MATCH_LIMIT }), "matches", "data", "value")
-  ));
-  const matches = new Map();
-  for (const raw of batches.flat()) {
-    const match = toClubMatch(raw);
-    if (match && !matches.has(match.id)) matches.set(match.id, match);
+function matchOrder(a, b) {
+  return (b.date ?? 0) - (a.date ?? 0) || Number(b.id) - Number(a.id);
+}
+
+async function squadFixturePage(squadId, filters, cursor) {
+  const params = { squadId, ...filters, limit: CLUB_MATCH_LIMIT };
+  if (cursor) params.beforeMatchId = cursor;
+  const rows = list(await get("/matches", params), "matches", "data", "value");
+  const matches = rows.map(toClubMatch).filter(Boolean);
+  const next = rows.length === CLUB_MATCH_LIMIT ? recordId(rows.at(-1)?.id) : null;
+  if (rows.length === CLUB_MATCH_LIMIT && (!next || next === cursor)) {
+    throw new Error("The MFL fixture history stopped advancing.");
   }
-  return [...matches.values()].sort((a, b) => upcoming
-    ? (a.date ?? Infinity) - (b.date ?? Infinity)
-    : (b.date ?? 0) - (a.date ?? 0));
+  return { matches, next };
+}
+
+export async function clubHistoryPage(squadIds, previous) {
+  const cursors = previous ? previous.cursors : Object.fromEntries(squadIds.map(id => [id, null]));
+  const pages = await Promise.all(Object.entries(cursors).map(async ([id, cursor]) => ({
+    id, ...await squadFixturePage(id, { past: true }, cursor),
+  })));
+  const byId = new Map((previous?.all ?? []).map(match => [match.id, match]));
+  const remaining = {};
+  const visited = { ...previous?.visited };
+  const boundaries = [];
+  for (const page of pages) {
+    for (const match of page.matches) byId.set(match.id, match);
+    if (page.next) {
+      if (visited[page.id]?.includes(page.next)) throw new Error("MFL repeated a fixture history page.");
+      visited[page.id] = [...(visited[page.id] ?? []), page.next];
+      remaining[page.id] = page.next;
+      if (page.matches.length) boundaries.push(page.matches.at(-1));
+    }
+  }
+  const all = [...byId.values()].sort(matchOrder);
+  // An unseen fixture from a busy squad may precede old fixtures already fetched for another squad.
+  const boundary = boundaries.sort(matchOrder)[0];
+  const matches = boundary ? all.filter(match => matchOrder(match, boundary) <= 0) : all;
+  return { all, matches, cursors: remaining, visited, more: Object.keys(remaining).length > 0 };
+}
+
+export async function clubMatches(squadIds, upcoming) {
+  if (!upcoming) return (await clubHistoryPage(squadIds)).all;
+  const pages = await Promise.all(squadIds.map(id => squadFixturePage(id, { upcoming: true, live: true })));
+  const unique = new Map(pages.flatMap(page => page.matches).map(match => [match.id, match]));
+  return [...unique.values()].sort((a, b) => (a.date ?? Infinity) - (b.date ?? Infinity) || Number(a.id) - Number(b.id));
 }
 
 export async function pastClubMatchPage(squadId, beforeMatchId) {

@@ -628,12 +628,24 @@ input::placeholder, textarea::placeholder { color: var(--soft); }
 .price-lookup label { display: block; margin-bottom: 6px; font-size: .875rem; font-weight: 650; }
 .panel-heading .current-listing-price h2 { color: var(--muted); font-size: .875rem; font-weight: 650; letter-spacing: normal; }
 .listing-amount { color: var(--lime-text); font-family: var(--display); font-size: clamp(1.45rem, 3vw, 2rem); font-weight: 800; line-height: 1.2; }
+.listing-overview { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); }
+.listing-subject { display: grid; align-content: start; justify-content: stretch; }
+.listing-facts { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; margin-top: 8px; color: var(--muted); font-size: .875rem; }
+.listing-comparison { display: block; min-width: 0; border-inline-start: 1px solid var(--line); }
+.listing-comparison .button { margin-top: 10px; }
+.comparable-values { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr); gap: 8px; margin: 12px 0 0; }
+.comparable-values > div { background: var(--panel-inset); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
+.comparable-values dt { color: var(--muted); font-size: .875rem; }
+.comparable-values dd { margin: 3px 0 0; font-size: clamp(1.15rem, 2.4vw, 1.6rem); overflow-wrap: anywhere; }
+.comparable-values #comparable-range { color: var(--ink); }
 .price-table td:first-child { white-space: normal; }
 .marketplace-table :is(th, td):first-child { position: sticky; left: 0; z-index: 1; min-width: 155px; }
 .marketplace-table tbody th:first-child { background: var(--panel); }
 .marketplace-table tbody tr:hover th:first-child { background: var(--panel-hover); }
 .marketplace-table .position-tags .secondary-position { display: inline-flex; }
 .marketplace-attributes { display: block; margin-top: 3px; max-width: 235px; color: var(--muted); white-space: normal; }
+.marketplace-ask { display: inline-grid; }
+.marketplace-ask small { color: var(--muted); font-size: .8125rem; font-weight: 550; }
 
 @media (max-width: 1080px) {
   .header-inner { padding: 0 25px; gap: 14px; }
@@ -682,6 +694,8 @@ input::placeholder, textarea::placeholder { color: var(--soft); }
   .metric .metric-icon, .metric .metric-detail { display: none; }
   .panel-heading { padding: 14px 12px; min-height: auto; }
   .scouting-filters, .scouting-status, .price-lookup { padding-inline: 12px; }
+  .listing-overview { grid-template-columns: minmax(0, 1fr); }
+  .listing-comparison { border-inline-start: 0; border-top: 1px solid var(--line); }
   .panel-heading .filters { width: 100%; }
   .filters .search-box { flex: 1; min-width: 112px; }
   .search-box input { width: 100%; }
