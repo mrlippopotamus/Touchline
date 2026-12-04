@@ -12,9 +12,6 @@ export const MATCH_PAGE_SIZE = 25;
 export const SCOUTING_PAGE_SIZE = 50;
 export const MARKETPLACE_LISTING_LIMIT = 20;
 
-// A public example used in the mfl-data repository's dataset documentation.
-export const SAMPLE_WALLET = "0x55e8be2966409ed4";
-
 export const ATTRIBUTES = [
   { key: "pace", title: "Pace", short: "PAC" },
   { key: "shooting", title: "Shooting", short: "SHO" },

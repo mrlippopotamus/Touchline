@@ -614,16 +614,10 @@ input::placeholder, textarea::placeholder { color: var(--soft); }
 .theme-toggle { width: 38px; height: 38px; border-color: var(--line); background: var(--panel); font-size: 1.25rem; line-height: 1; }
 .theme-toggle:hover { border-color: var(--line-bright); }
 .wallet-dialog h2 { font-size: 1.56rem; letter-spacing: -.04em; }
-.wallet-dialog p.muted { margin-top: 6px; font-size: .92rem; }
-.wallet-connect { width: 100%; margin-top: 17px; }
-.connection-info { margin-top: 12px; color: var(--lime-text); font-size: .88rem; overflow-wrap: anywhere; }
-.dialog-divider { display: flex; align-items: center; column-gap: 10px; color: var(--soft); font-size: .83rem; margin: 17px 0 12px; }
-.dialog-divider::before, .dialog-divider::after { content: ""; flex: 1; height: 1px; background: var(--line-bright); }
+.wallet-dialog form { margin-top: 16px; }
 .wallet-dialog label { display: block; margin-bottom: 6px; color: var(--ink); font-size: .88rem; font-weight: 600; }
 .wallet-form-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
 .form-error { margin-top: 8px; color: var(--danger); font-size: .87rem; }
-.sample-button { margin-top: 16px; }
-
 .price-lookup { max-width: 30rem; padding: 17px 19px; }
 .price-lookup label { display: block; margin-bottom: 6px; font-size: .875rem; font-weight: 650; }
 .panel-heading .current-listing-price h2 { color: var(--muted); font-size: .875rem; font-weight: 650; letter-spacing: normal; }
@@ -691,6 +685,7 @@ input::placeholder, textarea::placeholder { color: var(--soft); }
   .metric { min-height: 79px; padding: 9px 9px 10px; }
   .metric .metric-label { padding-right: 0; font-size: .78rem; }
   .metric .metric-value { font-size: 1.55rem; padding-top: 2px; }
+  .club-summary .metric .metric-value { font-size: clamp(1rem, 4vw, 1.55rem); overflow-wrap: anywhere; }
   .metric .metric-icon, .metric .metric-detail { display: none; }
   .panel-heading { padding: 14px 12px; min-height: auto; }
   .scouting-filters, .scouting-status, .price-lookup { padding-inline: 12px; }

@@ -1,5 +1,5 @@
 import {
-  ATTRIBUTES, MARKETPLACE_LISTING_LIMIT, MATCH_PAGE_SIZE, POSITIONS, SAMPLE_WALLET, SCOUTING_PAGE_SIZE, SCOUTING_RANGES, club, clubPlayers,
+  ATTRIBUTES, MARKETPLACE_LISTING_LIMIT, MATCH_PAGE_SIZE, POSITIONS, SCOUTING_PAGE_SIZE, SCOUTING_RANGES, club, clubPlayers,
   clubHistoryPage, clubMatches, clubMatchStats, clubPlayerGains, clubProgressionHistories, clubTrainingCoaches,
   experienceHistory, formationPositions, hasScoutMatchStats, headToHeadMatches, matchPage, normaliseAddress, number,
   comparableAskingPrices, latestPlayerListings, lowestPreviousListing, opponentMatchReports, opponentRecentMatches,
@@ -9,7 +9,7 @@ import {
 import { startRanking, indexBatch, rankingPage } from "./scouting-index.js";
 import { readFormationMatrix } from "./matrix-data.js";
 import { buildMatchPlan } from "./scout-plan.js";
-import { connectWallet, disconnectWallet, recordWalletLookup, watchWallet } from "./wallet.js";
+import { recordWalletLookup } from "./wallet.js";
 
 const main = document.querySelector("#main");
 const walletDialog = document.querySelector("#wallet-dialog");
@@ -26,6 +26,7 @@ const agencyRefreshMs = 5 * 60 * 1000;
 const clubTrainingRefreshMs = 5 * 60 * 1000;
 const listingRefreshMs = 60 * 1000;
 const clubSections = { results: "Results", schedule: "Upcoming matches", squad: "Squad", training: "Training" };
+const leagueNames = ["Diamond", "Platinum", "Gold", "Silver", "Bronze", "Iron", "Stone", "Ice", "Spark", "Flint"];
 const numberFormat = new Intl.NumberFormat();
 const xgFormat = new Intl.NumberFormat(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const percentFormat = new Intl.NumberFormat(undefined, { style: "percent" });
@@ -62,30 +63,26 @@ const scoutingPlayerColumns = [
   { key: "position", short: "Position", title: "Primary position" },
   ...SCOUTING_RANGES.map(field => ({ ...field, remoteField: field.key })),
 ];
-let wallet = restoreChoice();
-let connectedAddress = "";
-let connecting = false;
-let watchingWallet = false;
+let walletAddress = restoreWalletAddress();
 let chartObserver;
 
-function restoreChoice() {
+function restoreWalletAddress() {
   try {
     const stored = JSON.parse(localStorage.getItem(storageKey) || "null");
-    const address = normaliseAddress(stored?.address);
-    if (address && stored.mode !== "sample") return { address, mode: stored.mode === "connected" ? "connected" : "manual" };
+    if (["connected", "manual"].includes(stored?.mode)) return normaliseAddress(stored.address);
   } catch {}
-  return { address: SAMPLE_WALLET, mode: "sample" };
+  return "";
 }
 
-function chooseWallet(address, mode) {
-  wallet = { address, mode };
-  try { localStorage.setItem(storageKey, JSON.stringify(wallet)); } catch {}
+function chooseWallet(address) {
+  walletAddress = address;
+  try { localStorage.setItem(storageKey, JSON.stringify({ address, mode: "manual" })); } catch {}
   filters.clear();
   if (walletDialog.open) walletDialog.close();
   const route = getRoute();
   if (route.id && route.section !== "marketplace") window.location.hash = "#/players";
   else render();
-  announcement.textContent = mode === "sample" ? "Viewing sample wallet" : "Viewing wallet " + address;
+  announcement.textContent = "Viewing wallet " + address;
 }
 
 function getRoute() {
@@ -161,11 +158,14 @@ function showGain(value) {
 }
 
 function walletPill() {
-  const label = wallet.mode === "sample" ? "Sample wallet" : wallet.address === connectedAddress ? "Connected wallet" : "Wallet address";
-  return `<span class="wallet-pill">${icon("account_balance_wallet")}${label}<span class="wallet-id" title="${esc(wallet.address)}">${shortAddress(wallet.address)}</span></span>`;
+  if (!walletAddress) return "";
+  return `<span class="wallet-pill">${icon("account_balance_wallet")}Wallet address<span class="wallet-id" title="${esc(walletAddress)}">${shortAddress(walletAddress)}</span></span>`;
 }
 
 function walletStrip() {
+  if (!walletAddress) return `<div class="wallet-strip">
+    <button class="button primary" type="button" data-action="wallet">View wallet</button>
+  </div>`;
   return `<div class="wallet-strip">
     ${walletPill()}
     <button class="text-button hero-link" type="button" data-action="wallet">Change wallet</button>
@@ -196,11 +196,10 @@ function renderAgency() {
 }
 
 function renderHome() {
-  const actions = wallet.mode === "sample"
-    ? `<button id="home-wallet-button" class="button primary" type="button" data-action="wallet">Choose a wallet</button>
-       <a class="button" href="#/agency">Browse sample agency</a>`
-    : `<a class="button primary" href="#/agency">Open Agency</a>
-       <a class="button" href="#/clubs">View wallet clubs</a>`;
+  const actions = walletAddress
+    ? `<a class="button primary" href="#/agency">Open Agency</a>
+       <a class="button" href="#/clubs">View wallet clubs</a>`
+    : '<button id="home-wallet-button" class="button primary" type="button" data-action="wallet">View wallet</button>';
   return `<section class="hero home-hero" aria-labelledby="home-title">
     <div class="hero-content">
       <h1 id="home-title">Your PlayMFL dashboard</h1>
@@ -359,9 +358,10 @@ function playerList(players, scope, title, emptyMessage) {
 }
 
 function renderPlayers() {
-  const address = wallet.address;
-  const entry = resource("wallet-players:" + address, () => walletPlayers(address), agencyRefreshMs);
   const hero = pageHero("Players", "Explore the players owned by a Flow wallet.");
+  const address = walletAddress;
+  if (!address) return hero;
+  const entry = resource("wallet-players:" + address, () => walletPlayers(address), agencyRefreshMs);
   if (entry.status !== "ready") return hero + `<section class="panel section-gap">${entry.status === "loading" ? loading("Loading MFL players") : loadError(entry, "Players couldn't be loaded")}</section>`;
   const roster = entry.value;
   const rated = roster.filter(person => person.overall !== null).sort(sortByRating);
@@ -384,18 +384,23 @@ function locationName(team) {
   return [team.city, team.country].filter(Boolean).join(", ");
 }
 
-function divisionName(team) {
-  return team.type === "Arena" ? "Arena" : team.division ? "Division " + team.division : "Pro";
+function leagueName(division) {
+  return leagueNames[division - 1] ?? "Division " + division;
+}
+
+function clubCompetition(team) {
+  if (team.type === "Arena") return "Arena";
+  return team.division > 0 ? leagueName(team.division) : "Pro";
 }
 
 function clubCard(team) {
   const roles = team.staffRoles.map(role => readable(role.replace(/^MFL_/, "").replace(/([a-z0-9])([A-Z])/g, "$1 $2")));
   return `<article class="club-card" style="--club-accent:${team.accent}">
     <div class="club-identity">${clubMark(team)}<div><h3>${esc(team.name)}</h3>
-      <p class="club-location">${esc(locationName(team) || divisionName(team))}</p>
+      <p class="club-location">${esc(locationName(team) || clubCompetition(team))}</p>
       ${roles.length ? `<p class="club-staff-role">${esc(roles.join(" · "))}</p>` : ""}</div></div>
     <div class="club-stats">
-      <div><span>Competition</span><strong>${esc(divisionName(team))}</strong></div>
+      <div><span>Competition</span><strong>${esc(clubCompetition(team))}</strong></div>
       <div><span>Players</span><strong class="number">${showNumber(team.count)}</strong></div>
     </div>
     <div class="club-card-actions">
@@ -418,13 +423,14 @@ function clubGroup(title, id, clubs, query, controls = "") {
 }
 
 function walletClubResource() {
-  const address = wallet.address;
+  const address = walletAddress;
   return resource("wallet-clubs:" + address, () => walletClubs(address), agencyRefreshMs);
 }
 
 function renderClubs() {
-  const entry = walletClubResource();
   const hero = pageHero("Clubs", "View the clubs you own and those where you’re on staff.");
+  if (!walletAddress) return hero;
+  const entry = walletClubResource();
   if (entry.status !== "ready") return hero + `<section class="panel section-gap">${entry.status === "loading" ? loading("Loading MFL clubs") : loadError(entry, "Clubs couldn't be loaded")}</section>`;
   const all = entry.value;
   if (!all.length) return hero + `<section class="panel section-gap">${notice("No clubs found", "PlayMFL lists no owned clubs or staff memberships for this wallet.", { symbol: "shield" })}</section>`;
@@ -432,11 +438,11 @@ function renderClubs() {
   const query = state.query.trim().toLowerCase();
   const owned = all.filter(team => team.owned);
   const staff = all.filter(team => !team.owned);
-  const topDivision = Math.min(...owned.filter(team => team.division > 0).map(team => team.division));
-  const metrics = owned.length ? `<div class="metric-grid" aria-label="Owned club summary">
+  const topDivision = Math.min(...owned.filter(team => team.type === "Pro" && team.division > 0).map(team => team.division));
+  const metrics = owned.length ? `<div class="metric-grid club-summary" aria-label="Owned club summary">
     ${metric("Clubs owned", showNumber(owned.length), "shield")}
     ${metric("Owned Pro clubs", showNumber(owned.filter(team => team.type === "Pro").length), "sports_soccer")}
-    ${metric("Highest owned division", Number.isFinite(topDivision) ? showNumber(topDivision) : "—", "emoji_events")}
+    ${metric("Highest owned division", Number.isFinite(topDivision) ? esc(leagueName(topDivision)) : "—", "emoji_events")}
   </div>` : "";
   return hero + metrics +
     clubGroup("Owned clubs", "owned-clubs-title", owned, query, searchBox("clubs-search", "clubs", "Search all clubs", state.query)) +
@@ -772,15 +778,17 @@ function recentProgressionPanel(address, players) {
 }
 
 function renderProgression() {
-  const address = wallet.address;
-  const players = resource("wallet-players:" + address, () => walletPlayers(address), agencyRefreshMs);
-  const progression = resource("wallet-progression:" + address, () => walletProgression(address), agencyRefreshMs);
   const hero = pageHero("Progression", "Track recent and all-time attribute gains across the wallet’s players.");
+  const address = walletAddress;
+  if (!address) return hero;
+  const roster = resource("wallet-players:" + address, () => walletPlayers(address), agencyRefreshMs);
+  const players = { ...roster, value: roster.value?.filter(person => person.retirement !== 0) };
+  const progression = resource("wallet-progression:" + address, () => walletProgression(address), agencyRefreshMs);
   const overview = hero + recentProgressionPanel(address, players);
   const error = [players, progression].find(entry => entry.status === "error");
   if (error) return overview + `<section class="panel section-gap">${loadError(error, "All-time progression couldn't be loaded")}</section>`;
   if (players.status === "loading" || progression.status === "loading") return overview + `<section class="panel section-gap">${loading("Loading all-time MFL progression")}</section>`;
-  if (!players.value.length) return overview + `<section class="panel section-gap">${notice("No players found", "Choose a wallet with players to view progression.", { symbol: "groups" })}</section>`;
+  if (!players.value.length) return overview + `<section class="panel section-gap">${notice("No active players found", "Choose a wallet with active players to view progression.", { symbol: "groups" })}</section>`;
   const rows = players.value.map(person => ({ person, changes: progression.value[person.id] }));
   const state = filterFor("progression");
   const allGains = rows.map(row => getGain(row.changes, "overall")).filter(value => value !== null);
@@ -1328,7 +1336,7 @@ function clubProgressionPanel(id) {
 }
 
 function renderClub(id, view) {
-  const savedTeams = walletClubResource().value ?? [];
+  const savedTeams = walletAddress ? walletClubResource().value ?? [] : [];
   const known = savedTeams.find(team => team.id === id);
   const detail = known && (view === "squad" || view === "training" || known.squadIds.length)
     ? { status: "ready", value: known } : resource("club:" + id, () => club(id), agencyRefreshMs);
@@ -1339,7 +1347,7 @@ function renderClub(id, view) {
   const switcher = options.length ? selectBox("club-switcher", "Switch club", options, id) : "";
   const hero = breadcrumb("Clubs", "#/clubs", title, switcher) + `<section class="hero profile-hero profile-club ${team ? "has-portrait" : ""}">
     <div class="hero-content"><h1>${esc(title)}</h1>
-      ${team ? `<p>${[locationName(team), divisionName(team)].filter(Boolean).map(esc).join(" · ")}</p>` : ""}
+      ${team ? `<p>${[locationName(team), clubCompetition(team)].filter(Boolean).map(esc).join(" · ")}</p>` : ""}
     </div>
     ${team ? `<div class="profile-picture">${clubMark(team)}</div>` : ""}
   </section>`;
@@ -1358,7 +1366,7 @@ function renderClub(id, view) {
 }
 
 function playerHint(id) {
-  const currentRoster = resources.get("wallet-players:" + wallet.address)?.value;
+  const currentRoster = resources.get("wallet-players:" + walletAddress)?.value;
   if (currentRoster) {
     const match = currentRoster.find(person => person.id === id);
     if (match) return match;
@@ -1848,7 +1856,7 @@ function render(preserveFocus = false) {
     if (timeline) timeline.open = true;
   }
   const title = main.querySelector("h1")?.textContent;
-  document.title = title ? title + " · Touchline" : "Touchline — MFL Wallet Explorer";
+  document.title = title ? title + " · Touchline" : "Touchline — MFL Tools";
   const canvas = main.querySelector("canvas[data-points]");
   if (canvas) {
     const points = JSON.parse(canvas.dataset.points);
@@ -1864,7 +1872,6 @@ function render(preserveFocus = false) {
       control.setSelectionRange(...selection);
     }
   }
-  updateWalletUi();
 }
 
 function changeFilter(event) {
@@ -1892,18 +1899,6 @@ function changeFilter(event) {
   render(true);
 }
 
-function updateWalletUi() {
-  const button = document.getElementById("wallet-button");
-  button.querySelector("span:last-child").textContent = connecting ? "Connecting…" : connectedAddress ? shortAddress(connectedAddress) : "Connect wallet";
-  button.title = connectedAddress ? "Connected Flow wallet " + connectedAddress : "Connect or view a wallet";
-  button.disabled = connecting;
-  const info = document.getElementById("connection-info");
-  info.hidden = !connectedAddress;
-  info.textContent = connectedAddress ? "Connected " + connectedAddress : "";
-  document.getElementById("connect-flow").hidden = Boolean(connectedAddress);
-  document.getElementById("disconnect-flow").hidden = !connectedAddress;
-}
-
 function showWalletError(message) {
   walletError.textContent = message;
   walletError.hidden = !message;
@@ -1912,55 +1907,9 @@ function showWalletError(message) {
 }
 
 function openWallet() {
-  walletInput.value = wallet.mode === "sample" ? "" : wallet.address;
+  walletInput.value = walletAddress;
   showWalletError("");
   if (!walletDialog.open) walletDialog.showModal();
-  updateWalletUi();
-}
-
-function observeWallet() {
-  if (watchingWallet) return;
-  watchingWallet = true;
-  watchWallet(address => {
-    if (connectedAddress === address && (wallet.mode !== "connected" || wallet.address === address)) return;
-    connectedAddress = address;
-    if (wallet.mode === "connected" && wallet.address !== address) {
-      chooseWallet(address || SAMPLE_WALLET, address ? "connected" : "sample");
-    } else render(true);
-  }).catch(() => { watchingWallet = false; });
-}
-
-async function authenticate() {
-  if (connecting) return;
-  connecting = true;
-  walletDialog.close();
-  updateWalletUi();
-  try {
-    const address = await connectWallet();
-    connectedAddress = address;
-    chooseWallet(address, "connected");
-    observeWallet();
-  } catch {
-    openWallet();
-    showWalletError("The Flow connection did not complete. Try connecting again or enter a wallet address.");
-  } finally {
-    connecting = false;
-    updateWalletUi();
-  }
-}
-
-async function disconnect() {
-  try {
-    await disconnectWallet();
-    connectedAddress = "";
-    if (wallet.mode === "connected") chooseWallet(SAMPLE_WALLET, "sample");
-    else {
-      walletDialog.close();
-      render();
-    }
-  } catch {
-    showWalletError("The wallet could not be disconnected. Try again.");
-  }
 }
 
 async function loadEarlierClubResults(id) {
@@ -2048,19 +1997,10 @@ document.addEventListener("click", event => {
     case "close-wallet":
       walletDialog.close();
       break;
-    case "connect":
-      authenticate();
-      break;
-    case "disconnect":
-      disconnect();
-      break;
-    case "sample":
-      chooseWallet(SAMPLE_WALLET, "sample");
-      break;
     case "retry":
-      if (button.dataset.key === "recent-progression:" + wallet.address) {
-        resources.delete("wallet-players:" + wallet.address);
-        resources.delete("wallet-progression:" + wallet.address);
+      if (button.dataset.key === "recent-progression:" + walletAddress) {
+        resources.delete("wallet-players:" + walletAddress);
+        resources.delete("wallet-progression:" + walletAddress);
       }
       resources.delete(button.dataset.key);
       render();
@@ -2191,12 +2131,12 @@ document.getElementById("wallet-form").addEventListener("submit", event => {
   event.preventDefault();
   const address = normaliseAddress(walletInput.value);
   if (!address) {
-    showWalletError("Enter a Flow address with 16 hexadecimal characters, such as 0x1234567890abcdef.");
+    showWalletError("Enter a Flow wallet address with 16 hexadecimal characters.");
     walletInput.focus();
     return;
   }
   void recordWalletLookup(address);
-  chooseWallet(address, address === connectedAddress ? "connected" : "manual");
+  chooseWallet(address);
 });
 walletInput.addEventListener("input", () => showWalletError(""));
 document.querySelector(".skip-link").addEventListener("click", event => {
@@ -2227,7 +2167,6 @@ document.addEventListener("touchline-themechange", () => {
 });
 
 render();
-if (wallet.mode === "connected") observeWallet();
 const pageUrl = new URL(location.href);
 if (pageUrl.searchParams.get("wallet") === "settings") {
   pageUrl.searchParams.delete("wallet");
