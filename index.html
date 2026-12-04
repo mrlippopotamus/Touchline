@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#0d110e">
   <meta name="description" content="Explore your PlayMFL agency, the player database, the marketplace and match analysis in Touchline.">
-  <title>Touchline — MFL Wallet Explorer</title>
+  <title>Touchline — MFL Tools</title>
   <link rel="icon" href="assets/touchline.png" type="image/png">
   <script src="assets/theme.js"></script>
   <script defer src="assets/navigation.js"></script>
@@ -18,7 +18,7 @@
     <div class="header-inner">
       <a class="brand" href="#/home" aria-label="Touchline home" data-nav="home">
         <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>
-        <span>Touchline<small>MFL Wallet Explorer</small></span>
+        <span>Touchline<small>MFL Tools</small></span>
       </a>
       <nav class="main-nav" aria-label="Main navigation">
         <div class="agency-nav">
@@ -41,7 +41,7 @@
           <span aria-hidden="true">☀︎</span>
         </button>
         <button id="wallet-button" class="button header-wallet" type="button" data-action="wallet">
-          <span class="icon" aria-hidden="true">account_balance_wallet</span><span>Connect wallet</span>
+          <span class="icon" aria-hidden="true">account_balance_wallet</span><span>View wallet</span>
         </button>
       </div>
     </div>
@@ -56,24 +56,17 @@
   <dialog class="wallet-dialog" id="wallet-dialog" aria-labelledby="wallet-title" data-wallet-lookup-log="https://touchline-wallet-submissions.intentjellyfish4.chatgpt.site">
     <div class="dialog-heading">
       <span class="dialog-icon icon" aria-hidden="true">account_balance_wallet</span>
-      <button class="icon-button" type="button" data-action="close-wallet" aria-label="Close wallet settings"><span class="icon" aria-hidden="true">close</span></button>
+      <button class="icon-button" type="button" data-action="close-wallet" aria-label="Close wallet lookup"><span class="icon" aria-hidden="true">close</span></button>
     </div>
-    <h2 id="wallet-title">Choose a wallet</h2>
-    <p class="muted">Connect your Flow wallet or enter a public wallet address to see its MFL data.</p>
-    <p class="connection-info" id="connection-info" hidden></p>
-    <button class="button primary wallet-connect" id="connect-flow" type="button" data-action="connect"><span class="icon" aria-hidden="true">account_balance_wallet</span>Connect Flow wallet</button>
-    <button class="button wallet-connect" id="disconnect-flow" type="button" data-action="disconnect" hidden>Disconnect Flow wallet</button>
-    <div class="dialog-divider"><span>View by address</span></div>
+    <h2 id="wallet-title">View by wallet address</h2>
     <form id="wallet-form" novalidate>
       <label for="wallet-address">Flow wallet address</label>
       <div class="wallet-form-row">
-        <input id="wallet-address" name="wallet" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="0x…" aria-describedby="wallet-error">
-        <button class="button" type="submit" aria-describedby="wallet-lookup-notice">View wallet</button>
+        <input id="wallet-address" name="wallet" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="0x…" aria-describedby="wallet-error" autofocus>
+        <button class="button primary" type="submit">View wallet</button>
       </div>
-      <p class="muted" id="wallet-lookup-notice">Touchline records the public wallet address and time for each lookup in a private log.</p>
+      <p class="form-error" id="wallet-error" role="alert" hidden></p>
     </form>
-    <p class="form-error" id="wallet-error" role="alert" hidden></p>
-    <button class="text-button sample-button" type="button" data-action="sample">Browse sample wallet</button>
   </dialog>
   <div id="announcement" class="visually-hidden" aria-live="polite"></div>
 </body>
