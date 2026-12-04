@@ -1,5 +1,5 @@
 // Use the browser index for sorts that MFL cannot apply and read back one page at a time.
-import { SCOUTING_PAGE_SIZE, hasPriceBounds, matchesScoutingGain, matchesSeasonBounds } from "./mfl.js";
+import { SCOUTING_PAGE_SIZE, matchesScoutingGain, matchesSeasonBounds } from "./mfl.js";
 
 const hour = 3600000;
 let database;
@@ -71,7 +71,6 @@ export function startRanking(criteria, rolloverAt = null, listingRankId = null) 
 }
 
 export function indexBatch(expected, batch, criteria) {
-  const priceFiltered = hasPriceBounds(criteria);
   return editScan((scans, rows, finish) => {
     const request = scans.get(expected.key);
     request.onsuccess = () => {
@@ -79,29 +78,40 @@ export function indexBatch(expected, batch, criteria) {
       if (scan?.run !== expected.run) { finish(null); return; }
       // Other tabs can advance this search. Store a batch and its cursor together exactly once.
       if (scan.done || scan.cursor !== expected.cursor) { finish(scan); return; }
-      for (const { person, changes, seasons, askingPrice } of batch.rows) {
-        if (!matchesScoutingGain(changes, criteria) || !matchesSeasonBounds(seasons, criteria)) continue;
+      const matches = batch.rows.filter(({ changes, seasons }) => matchesScoutingGain(changes, criteria) && matchesSeasonBounds(seasons, criteria));
+      let pending = matches.length;
+      const commit = () => {
+        scan.cursor = batch.cursor;
+        scan.checked += batch.rows.length;
+        scan.total ??= batch.total;
+        scan.done = !scan.cursor;
+        scan.updatedAt = Date.now();
+        scans.put(scan);
+        finish(scan);
+      };
+      const settled = () => { if (--pending === 0) commit(); };
+      for (const { person, changes, seasons, askingPrice } of matches) {
         const overall = Number(changes?.overall) || 0;
         const attribute = Number(changes?.[criteria.field]) || 0;
         const { id, name, positions, age, attributes, photo, retirement, ownedSince, inMflReserve } = person;
         const indexed = { run: scan.run, id: Number(id), overall, attribute, position: positions[0] || "",
           person: { id, name, positions, age, attributes, photo, retirement, ownedSince, inMflReserve, overall: person.overall },
           changes: { overall, [criteria.field]: attribute }, seasons, askingPrice };
-        if (priceFiltered) indexed.surname = (person.surname || name).normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
+        if (Number.isFinite(askingPrice)) indexed.surname = (person.surname || name).normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
         if (seasons !== undefined) {
           indexed.seasonsAsc = seasons ?? Infinity;
           indexed.seasonsDesc = seasons === null ? Infinity : -seasons;
         }
-        rows.put(indexed);
-        scan.count++;
+        const insert = rows.add(indexed);
+        insert.onsuccess = () => { scan.count++; settled(); };
+        insert.onerror = event => {
+          if (insert.error.name !== "ConstraintError") return;
+          // A player may appear on multiple marketplace pages.
+          event.preventDefault();
+          settled();
+        };
       }
-      scan.cursor = batch.cursor;
-      scan.checked += batch.rows.length;
-      scan.total ??= batch.total;
-      scan.done = !scan.cursor;
-      scan.updatedAt = Date.now();
-      scans.put(scan);
-      finish(scan);
+      if (!pending) commit();
     };
   });
 }

@@ -5,7 +5,6 @@ const startingAges = new Map();
 const firstReleases = new Map();
 const rolloverRefreshMs = 5 * 60 * 1000;
 let historyQueue = Promise.resolve();
-let nextHistoryAt = 0;
 let rollover;
 
 export function currentMflRollover() {
@@ -24,15 +23,9 @@ export function currentMflRollover() {
 }
 
 function readHistory(cache, id, signal, load) {
-  const task = historyQueue.then(async () => {
+  const task = historyQueue.then(() => {
     signal?.throwIfAborted();
-    if (cache.has(id)) return cache.get(id);
-    // MFL exposes one player's history at a time. Pace uncached reads across searches.
-    const wait = nextHistoryAt - Date.now();
-    if (wait > 0) await new Promise(resolve => setTimeout(resolve, wait));
-    signal?.throwIfAborted();
-    nextHistoryAt = Date.now() + 1000;
-    return load();
+    return cache.has(id) ? cache.get(id) : load();
   });
   historyQueue = task.catch(() => {});
   return task;
@@ -42,7 +35,7 @@ function startingAge(id, signal) {
   return readHistory(startingAges, id, signal, async () => {
     let age = null;
     try {
-      age = initialPlayerAge(await experienceHistory(id, signal));
+      age = initialPlayerAge(await experienceHistory(id, signal, true));
     } catch (error) {
       if (error.status !== 404) throw error;
     }

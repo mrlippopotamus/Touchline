@@ -5,7 +5,8 @@ const CLUB_MATCH_LIMIT = 50;
 const CLUB_HISTORY_PAGE_SIZE = 100;
 const SCOUT_HISTORY_LIMIT = 14;
 const LISTING_PAGE_SIZE = 50;
-const unlistedCursor = "unlisted:";
+// The public player search rejects a limit above 100.
+const DATABASE_REQUEST_LIMIT = 100;
 const OWNERSHIP_EVENT_LIMIT = 25;
 const MFL_RESERVE = "0xff8d2bbed8164db0";
 const previousListingStatuses = ["CANCELED", "EXPIRED", "MISSING_PLAYER"];
@@ -33,10 +34,6 @@ export const SCOUTING_RANGES = [
 
 export const SCOUTING_SEASONS = { key: "seasons", title: "Seasons", short: "Seasons", min: 0 };
 export const SCOUTING_PRICE = { key: "price", title: "Listing price ($)", short: "Listing price", step: 0.01 };
-
-export function hasPriceBounds({ priceMin, priceMax }) {
-  return number(priceMin) !== null || number(priceMax) !== null;
-}
 
 export function hasSeasonBounds({ seasonsMin, seasonsMax }) {
   return number(seasonsMin) !== null || number(seasonsMax) !== null;
@@ -163,6 +160,8 @@ function dateValue(value) {
 }
 
 let retryAt = 0;
+let scoutingRequests = Promise.resolve();
+let nextScoutingAt = 0;
 
 function rateLimitError() {
   return Object.assign(new Error("MFL is limiting requests. Try again shortly."), { status: 429, retryAt });
@@ -197,21 +196,34 @@ async function get(path, params, signal) {
   return response.json();
 }
 
-export async function playerProgressions(ids, interval, signal) {
-  const progressions = await get("/players/progressions", { playersIds: ids.join(","), interval }, signal);
+function scoutingGet(path, params, signal) {
+  // Share the request pace across player searches, progression and season histories.
+  const request = scoutingRequests.then(async () => {
+    signal?.throwIfAborted();
+    const wait = nextScoutingAt - performance.now();
+    if (wait > 0) await new Promise(resolve => setTimeout(resolve, wait));
+    signal?.throwIfAborted();
+    nextScoutingAt = performance.now() + 1000;
+    return get(path, params, signal);
+  });
+  scoutingRequests = request.catch(() => {});
+  return request;
+}
+
+export async function playerProgressions(ids, interval, signal, paced = false) {
+  const read = paced ? scoutingGet : get;
+  const progressions = await read("/players/progressions", { playersIds: ids.join(","), interval }, signal);
   if (!progressions || typeof progressions !== "object" || Array.isArray(progressions)) {
     throw new Error("MFL returned an incomplete progression batch. Try again.");
   }
   return progressions;
 }
 
-export async function scoutingBatch(filters, cursor, signal, order, withCount = false) {
-  const byPrice = order?.key === "price";
-  const unlisted = byPrice && cursor.startsWith(unlistedCursor);
-  const priceFiltered = hasPriceBounds(filters);
-  const market = priceFiltered || (byPrice && !unlisted);
-  const params = { ...(market ? activeListingFilters : {}), limit: SCOUTING_PAGE_SIZE };
-  const minPrice = number(filters.priceMin), maxPrice = number(filters.priceMax);
+async function scoutingCandidates(filters, cursor, signal, order, market, withCount) {
+  const limit = market ? LISTING_PAGE_SIZE : DATABASE_REQUEST_LIMIT;
+  const params = { ...(market ? activeListingFilters : {}), limit };
+  const minPrice = market ? number(filters.priceMin) : null;
+  const maxPrice = market ? number(filters.priceMax) : null;
   // PlayMFL accepts whole-dollar bounds. Check the exact bounds on the returned listings.
   if (minPrice !== null) params.priceMin = Math.floor(minPrice);
   if (maxPrice !== null) params.priceMax = Math.ceil(maxPrice);
@@ -226,7 +238,7 @@ export async function scoutingBatch(filters, cursor, signal, order, withCount = 
   const byPosition = order?.key === "position";
   const positions = byPosition ? [...POSITIONS].sort() : [];
   if (byPosition && order.direction === "descending") positions.reverse();
-  let group, before = unlisted ? cursor.slice(unlistedCursor.length) : cursor;
+  let group, before = cursor;
   if (byPosition) {
     [group, before] = cursor ? cursor.split(":") : [positions[0], ""];
     params.positions = group;
@@ -234,25 +246,24 @@ export async function scoutingBatch(filters, cursor, signal, order, withCount = 
   }
   if (before) params[market ? "beforeListingId" : "beforePlayerId"] = before;
   if (withCount && !market) params.withCount = true;
-  if ((byPrice && market) || order?.remoteField) {
+  const byPrice = market && order?.key === "price";
+  if (byPrice || order?.remoteField) {
     params.sorts = byPrice ? "listing.price" : "metadata." + order.remoteField;
     params.sortsOrders = order.direction === "ascending" ? "ASC" : "DESC";
   }
-  const payload = await get(market ? "/listings" : "/players", params, signal);
+  const payload = await scoutingGet(market ? "/listings" : "/players", params, signal);
   const raw = list(payload, "items", "players", "listings", "data", "value");
   const total = Number.isSafeInteger(payload?.count) ? payload.count : null;
   const nextGroup = byPosition ? positions[positions.indexOf(group) + 1] : null;
-  const afterGroup = nextGroup ? nextGroup + ":" : "";
-  // For an unfiltered price sort, browse listings first and then the remaining database players.
-  const afterListings = market && byPrice && !priceFiltered ? unlistedCursor : "";
-  if (raw.length > SCOUTING_PAGE_SIZE) throw new Error("MFL returned an invalid player page. Try again.");
+  const prefix = group ? group + ":" : "";
+  if (raw.length > limit) throw new Error("MFL returned an invalid player page. Try again.");
 
   const candidates = market ? raw.flatMap(item => {
     const listing = activePlayerListing(item);
     if (!listing) return [];
     const { profile, current: { price } } = listing;
     return price >= (minPrice ?? 0) && price <= (maxPrice ?? Infinity) ? [{ person: profile, askingPrice: price }] : [];
-  }) : raw.map(item => ({ person: toPlayer(item), askingPrice: unlisted ? null : undefined }));
+  }) : raw.map(item => ({ person: toPlayer(item) }));
 
   let previousId = before ? Number(before) : Infinity;
   const players = new Map();
@@ -265,22 +276,49 @@ export async function scoutingBatch(filters, cursor, signal, order, withCount = 
     if (!players.has(row.person.id)) players.set(row.person.id, row);
     previousId = id;
   }
-  let next = afterGroup || afterListings;
-  if (raw.length === SCOUTING_PAGE_SIZE) {
+  let next = nextGroup ? nextGroup + ":" : "";
+  if (raw.length === limit) {
     const last = market ? recordId(raw.at(-1)?.listingResourceId) : candidates.at(-1)?.person.id;
     if (!last || last === before) throw new Error("MFL could not advance to the next player page. Try again.");
-    next = (byPosition ? group + ":" : unlisted ? unlistedCursor : "") + last;
+    next = prefix + last;
   }
-  if (!players.size) return { rows: [], cursor: next, total };
-  const progressions = await playerProgressions([...players.keys()], filters.interval, signal);
-  const rows = [...players.values()].map(row => {
-    const changes = progressions[row.person.id];
-    if (changes !== null && (!changes || typeof changes !== "object" || Array.isArray(changes))) {
-      throw new Error("MFL returned an incomplete progression batch. Try again.");
+  return { rows: [...players.values()], cursor: next, total, prefix };
+}
+
+export function createScoutingLoader(filters, order, { market = false, batchSize = SCOUTING_PAGE_SIZE } = {}) {
+  const size = market ? LISTING_PAGE_SIZE : batchSize;
+  let page;
+  let previous;
+  return async (cursor, signal, withCount = false) => {
+    signal?.throwIfAborted();
+    if (previous?.start === cursor) return previous.result;
+    if (page?.start !== cursor) {
+      const candidates = await scoutingCandidates(filters, cursor, signal, order, market, withCount);
+      page = { ...candidates, start: cursor, offset: 0 };
     }
-    return { ...row, changes: changes ?? {} };
-  });
-  return { rows, cursor: next, total };
+    const group = page.rows.slice(page.offset, page.offset + size);
+    const progressions = group.length ? await playerProgressions(group.map(({ person }) => person.id), filters.interval, signal, true) : {};
+    signal?.throwIfAborted();
+    const rows = group.map(row => {
+      const changes = progressions[row.person.id];
+      if (changes !== null && (!changes || typeof changes !== "object" || Array.isArray(changes))) {
+        throw new Error("MFL returned an incomplete progression batch. Try again.");
+      }
+      return { ...row, changes: changes ?? {} };
+    });
+    const end = page.offset + group.length;
+    const finished = end === page.rows.length;
+    const next = finished ? page.cursor : page.prefix + group.at(-1).person.id;
+    const result = { rows, cursor: next, total: page.total };
+    // Keep the last result available until the filter or ranking commits its cursor.
+    previous = { start: cursor, result };
+    if (finished) page = undefined;
+    else {
+      page.start = next;
+      page.offset = end;
+    }
+    return result;
+  };
 }
 
 export async function walletPlayers(wallet) {
@@ -869,8 +907,9 @@ export async function walletProgression(address, interval = "ALL") {
   return data;
 }
 
-export async function experienceHistory(id, signal) {
-  const data = await get("/players/" + id + "/experiences/history", undefined, signal);
+export async function experienceHistory(id, signal, paced = false) {
+  const read = paced ? scoutingGet : get;
+  const data = await read("/players/" + id + "/experiences/history", undefined, signal);
   return list(data, "history", "experiences", "data", "value")
     .map(event => ({
       date: dateValue(event?.date ?? event?.createdDateTime),
@@ -888,12 +927,12 @@ export function initialPlayerAge(history) {
 
 export async function mflRolloverDay() {
   // PlayMFL ages established players on rollover day, before the new league fixtures start.
-  const players = list(await get("/players", {
+  const players = list(await scoutingGet("/players", {
     limit: 3, ageMin: 30, isRetired: false, excludingMflOwned: true,
     sorts: "metadata.overall", sortsOrders: "DESC",
   }), "items", "players");
   const ids = [...new Set(players.map(person => recordId(person?.id)).filter(Boolean))];
-  const histories = await Promise.allSettled(ids.map(id => experienceHistory(id)));
+  const histories = await Promise.allSettled(ids.map(id => experienceHistory(id, undefined, true)));
   const days = new Map();
   for (const history of histories) {
     if (history.status !== "fulfilled") continue;
@@ -915,7 +954,7 @@ export async function firstMflReleaseDate(id, signal) {
   let before = "";
   let firstOwner, firstPublicOwner;
   for (;;) {
-    const events = list(await get("/events", {
+    const events = list(await scoutingGet("/events", {
       playerId: id, type: "players.agentChanged", limit: OWNERSHIP_EVENT_LIMIT,
       ...(before ? { beforeEventId: before } : {}),
     }, signal), "items");
