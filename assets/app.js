@@ -547,15 +547,25 @@ function rankingProgress(search) {
   return count + (scan?.total != null ? " of " + showNumber(scan.total) : "") + " players checked";
 }
 
-async function checkScoutingSeasons(search, rows, statusId) {
+function scoutingPageProgress(search, checked = search.checked) {
+  const checking = search.withSeasons ? "Checking season histories…" : "Checking players and their progression…";
+  return checked ? `${showNumber(checked)} ${checked === 1 ? "player" : "players"} checked so far. ${checking}` : checking;
+}
+
+async function checkScoutingSeasons(search, rows, statusId, checkedBefore = null) {
   const { signal } = search.request;
-  let complete = 0;
-  await readScoutingSeasons(search, rows, signal, () => {
-    complete++;
+  let complete = rows.filter(row => row.seasons !== undefined).length;
+  const update = () => {
     const status = document.getElementById(statusId);
     if (status && isActiveSearch(search) && !signal.aborted) {
-      status.textContent = "Season histories checked · " + showNumber(complete) + " of " + showNumber(rows.length);
+      status.textContent = checkedBefore === null ? "Season histories checked · " + showNumber(complete) + " of " + showNumber(rows.length)
+        : scoutingPageProgress(search, checkedBefore + complete);
     }
+  };
+  update();
+  await readScoutingSeasons(search, rows, signal, () => {
+    complete++;
+    update();
   });
 }
 
@@ -575,7 +585,8 @@ async function fillScoutingPage(search) {
   const page = search.pages[search.page];
   page.error = "";
   const { withSeasons } = search;
-  const batchLimit = withSeasons ? 1 : search.market ? listingBatchesPerPass : databaseCandidatesPerPass / SCOUTING_PAGE_SIZE;
+  const listingLimit = withSeasons ? 1 : listingBatchesPerPass;
+  const batchLimit = search.market ? listingLimit : databaseCandidatesPerPass / SCOUTING_PAGE_SIZE;
 
   try {
     // Keep the cursor on the current batch until its filters have been applied.
@@ -585,7 +596,8 @@ async function fillScoutingPage(search) {
       const players = result.rows.filter(({ person }) => !search.seen.has(person.id));
       let matches = players.filter(row => matchesScoutingGain(row.changes, search.criteria));
       if (withSeasons) {
-        await checkScoutingSeasons(search, matches, "scouting-page-status");
+        const checkedBefore = search.checked + players.length - matches.length;
+        await checkScoutingSeasons(search, matches, "scouting-page-status", checkedBefore);
         matches = matches.filter(row => matchesSeasonBounds(row.seasons, search.criteria));
       }
       if (request.signal.aborted) return;
@@ -597,6 +609,11 @@ async function fillScoutingPage(search) {
       page.rows.push(...matches.slice(0, slots));
       search.carry.push(...matches.slice(slots));
       if (!isActiveSearch(search)) break;
+      if (withSeasons && matches.length && search.more && page.rows.length < SCOUTING_PAGE_SIZE) render(true);
+      else {
+        const status = document.getElementById("scouting-page-status");
+        if (status) status.textContent = scoutingPageProgress(search);
+      }
     }
     if (!search.more && !page.rows.length && search.page > 0) {
       search.pages.pop();
@@ -746,7 +763,7 @@ function renderScouting(view) {
   const onLastPage = search.page === search.pages.length - 1;
   const canContinue = onLastPage && search.more && rows.length < SCOUTING_PAGE_SIZE;
   const hasNext = !onLastPage || (rows.length === SCOUTING_PAGE_SIZE && (search.more || search.carry.length > 0));
-  const status = busy ? (search.withSeasons ? "Checking season histories…" : "Checking players and their progression…")
+  const status = busy ? scoutingPageProgress(search)
     : error || (canContinue ? `${showNumber(search.checked)} players checked so far.` : "");
   const { order } = search;
   const table = rows.length || busy ? scoutingTable(rows, search) : "";
