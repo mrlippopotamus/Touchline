@@ -15,6 +15,8 @@ const minimumComparablePlayers = 5;
 export const MATCH_PAGE_SIZE = 25;
 export const SCOUTING_PAGE_SIZE = 50;
 export const MARKETPLACE_LISTING_LIMIT = 20;
+export const PROGRESSION_WINDOW_DAYS = 45;
+export const PROGRESSION_WINDOW_INTERVAL = `${PROGRESSION_WINDOW_DAYS}D`;
 
 export const ATTRIBUTES = [
   { key: "pace", title: "Pace", short: "PAC" },
@@ -212,7 +214,10 @@ function scoutingGet(path, params, signal) {
 
 export async function playerProgressions(ids, interval, signal, paced = false) {
   const read = paced ? scoutingGet : get;
-  const progressions = await read("/players/progressions", { playersIds: ids.join(","), interval }, signal);
+  const period = interval === PROGRESSION_WINDOW_INTERVAL
+    ? { minDate: Date.now() - PROGRESSION_WINDOW_DAYS * dayMs }
+    : { interval };
+  const progressions = await read("/players/progressions", { playersIds: ids.join(","), ...period }, signal);
   if (!progressions || typeof progressions !== "object" || Array.isArray(progressions)) {
     throw new Error("MFL returned an incomplete progression batch. Try again.");
   }

@@ -1,5 +1,6 @@
 import {
-  ATTRIBUTES, MARKETPLACE_LISTING_LIMIT, MATCH_PAGE_SIZE, POSITIONS, SCOUTING_PAGE_SIZE, SCOUTING_PRICE, SCOUTING_RANGES, SCOUTING_SEASONS, club, clubPlayers,
+  ATTRIBUTES, MARKETPLACE_LISTING_LIMIT, MATCH_PAGE_SIZE, POSITIONS, PROGRESSION_WINDOW_DAYS, PROGRESSION_WINDOW_INTERVAL,
+  SCOUTING_PAGE_SIZE, SCOUTING_PRICE, SCOUTING_RANGES, SCOUTING_SEASONS, club, clubPlayers,
   clubHistoryPage, clubMatches, clubMatchStats, clubPlayerGains, clubProgressionHistories, clubTrainingCoaches,
   createScoutingLoader, experienceHistory, formationPositions, hasScoutMatchStats, hasSeasonBounds, headToHeadMatches, initialPlayerAge,
   matchPage, matchesScoutingGain, matchesSeasonBounds, normaliseAddress, number,
@@ -50,8 +51,9 @@ const playerRarityTiers = [
   { minimum: 55, name: "Limited" },
   { minimum: 0, name: "Common" },
 ];
-const scoutingPeriods = [["24H", "Last 24 hours"], ["WEEK", "Last 7 days"], ["MONTH", "Last 30 days"], ["ALL", "All time"]];
-const scoutingDefaults = { position: "", interval: "MONTH", field: "overall", minimum: "", seasonsMin: "", seasonsMax: "" };
+const progressionWindowLabel = `Last ${PROGRESSION_WINDOW_DAYS} days`;
+const scoutingPeriods = [["24H", "Last 24 hours"], ["WEEK", "Last 7 days"], [PROGRESSION_WINDOW_INTERVAL, progressionWindowLabel], ["ALL", "All time"]];
+const scoutingDefaults = { position: "", interval: PROGRESSION_WINDOW_INTERVAL, field: "overall", minimum: "", seasonsMin: "", seasonsMax: "" };
 const listingSearchDefaults = { ...scoutingDefaults, priceMin: "", priceMax: "" };
 const seasonCountHelp = "Players first released this season show 0. Other counts use the player's starting age and include the current season for active players.";
 const databaseSearch = { title: "Database", market: false, defaults: scoutingDefaults, draft: { ...scoutingDefaults }, search: null, order: null, filterError: "" };
@@ -1412,13 +1414,13 @@ function clubProgressionPanel(id) {
   const scope = "club-training-progression:" + id;
   const entry = resource(scope, () => clubProgressionHistories(id), clubTrainingRefreshMs);
   const state = filterFor(scope);
-  const days = state.days ?? "30";
+  const days = state.days ?? String(PROGRESSION_WINDOW_DAYS);
   const source = state.source ?? "TRAINING";
   const direction = state.direction ?? "descending";
   const heading = `<div class="panel-heading"><div><h2 id="club-progression-title">Squad progression</h2>
     ${entry.value?.length ? `<p class="heading-meta">${showNumber(entry.value.length)} players · Rating points gained</p>` : ""}</div>
     ${entry.value?.length ? `<div class="filters">
-      ${selectBox("training-period", "Progression period", [["7", "Last 7 days"], ["30", "Last 30 days"]], days, scope, "days")}
+      ${selectBox("training-period", "Progression period", [["7", "Last 7 days"], [String(PROGRESSION_WINDOW_DAYS), progressionWindowLabel]], days, scope, "days")}
       ${selectBox("training-source", "Progression source", [["TRAINING", "Training"], ["MATCH", "Match"], ["", "All sources"]], source, scope, "source")}
       ${selectBox("training-sort", "Sort by rating gain", gainFields.map(field => [field.key, "Sort by " + field.short]), state.field, scope, "field")}
     </div>` : ""}</div>`;
@@ -1791,17 +1793,18 @@ function marketplaceGrowth(changes) {
 function renderLatestListings() {
   const feed = resource(marketplaceFeedKey, latestPlayerListings);
   const listings = feed.value ?? [];
+  const progressionLabel = `${PROGRESSION_WINDOW_DAYS}-day progression`;
   let body;
   if (feed.status === "loading") body = loading("Loading the latest PlayMFL listings", 5);
   else if (feed.status === "error") body = loadError(feed, "Latest listings couldn’t be loaded");
   else if (!listings.length) body = notice("No active player listings", "PlayMFL returned no available player listings.", { symbol: "search" });
   else {
-    const progression = resource(marketplaceProgressKey, () => playerProgressions(listings.map(listing => listing.profile.id), "MONTH"));
+    const progression = resource(marketplaceProgressKey, () => playerProgressions(listings.map(listing => listing.profile.id), PROGRESSION_WINDOW_INTERVAL));
     checkMarketplaceHistory(listings);
     const historyNotice = marketplaceHistoryNotice(listings);
     body = `<div class="table-scroll marketplace-scroll" role="region" tabindex="0" aria-label="Latest player listings">
       <table class="data-table marketplace-table"><thead><tr><th scope="col">Player</th><th scope="col">Position</th>
-        <th scope="col" class="stat-col">Age</th><th scope="col" class="stat-col">OVR</th><th scope="col">30-day progression</th>
+        <th scope="col" class="stat-col">Age</th><th scope="col" class="stat-col">OVR</th><th scope="col">${progressionLabel}</th>
         <th scope="col">Asking price</th><th scope="col" title="Lowest asking price on withdrawn, expired and removed listings">Lowest previous ask</th>
         <th scope="col">Listed</th></tr></thead><tbody>
       ${listings.map(listing => {
@@ -1817,7 +1820,7 @@ function renderLatestListings() {
           <td>${listingDate(current.createdAt)}</td>
         </tr>`;
       }).join("")}</tbody></table></div>
-      ${progression.status === "error" ? `<div class="table-footer"><span>30-day progression couldn’t be loaded.</span>
+      ${progression.status === "error" ? `<div class="table-footer"><span>${progressionLabel} couldn’t be loaded.</span>
         <button class="button" type="button" data-action="retry" data-key="${marketplaceProgressKey}">Retry progression</button></div>` : ""}
       <div class="table-footer" id="marketplace-history-notice"${historyNotice ? "" : " hidden"}>${historyNotice}</div>`;
   }
