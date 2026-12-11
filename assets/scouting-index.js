@@ -47,7 +47,7 @@ async function editScan(update) {
 }
 
 export function startRanking(criteria, rolloverAt = null, listingRankId = null) {
-  const prefix = listingRankId ? listingRankId + ":" : "";
+  const prefix = listingRankId ? listingRankId + ":" : "database-excluding-mfl-reserve:";
   const key = prefix + JSON.stringify([rolloverAt, Object.entries(criteria).filter(([, value]) => value !== "").sort()]);
   return editScan((scans, rows, finish) => {
     const request = scans.getAll();
