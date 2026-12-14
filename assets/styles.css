@@ -588,6 +588,16 @@ input::placeholder, textarea::placeholder { color: var(--soft); }
 .profile-facts li { display: flex; justify-content: space-between; gap: 14px; font-size: .86rem; }
 .profile-facts span { color: var(--muted); }
 .profile-facts strong { text-align: right; overflow-wrap: anywhere; }
+.arena-overview { grid-template-areas: "squad stats"; }
+.arena-record { grid-area: stats; }
+.arena-overview .arena-squad { grid-area: squad; }
+.arena-record h3 { border-top: 1px solid var(--line); padding: 12px 19px 0; font-size: 1rem; }
+.arena-record h3 + .profile-facts { border-top: 0; }
+.arena-record .scout-form { justify-content: end; }
+.arena-record .profile-facts li { align-items: center; }
+.arena-squad th[scope="rowgroup"] { background: var(--panel-inset); border-top: 1px solid var(--line); color: var(--muted); }
+.arena-position { display: flex; gap: 6px; align-items: center; }
+.arena-captain { color: var(--lime-text); font-size: .78rem; font-weight: 800; }
 .chart-shell { padding: 0 13px 10px; }
 .chart-shell canvas { display: block; width: 100%; height: 230px; }
 .chart-note { padding: 8px 19px 13px; color: var(--soft); font-size: .8rem; }
@@ -690,7 +700,7 @@ input::placeholder, textarea::placeholder { color: var(--soft); }
   .metric { min-height: 79px; padding: 9px 9px 10px; }
   .metric .metric-label { padding-right: 0; font-size: .78rem; }
   .metric .metric-value { font-size: 1.55rem; padding-top: 2px; }
-  .club-summary .metric .metric-value { font-size: clamp(1rem, 4vw, 1.55rem); overflow-wrap: anywhere; }
+  :is(.club-summary, .arena-summary) .metric .metric-value { font-size: clamp(1rem, 4vw, 1.55rem); overflow-wrap: anywhere; }
   .metric .metric-icon, .metric .metric-detail { display: none; }
   .panel-heading { padding: 14px 12px; min-height: auto; }
   .scouting-filters, .scouting-status, .price-lookup { padding-inline: 12px; }
@@ -723,6 +733,7 @@ input::placeholder, textarea::placeholder { color: var(--soft); }
   .club-match-score, .club-kickoff { min-width: 49px; gap: 4px; padding: 4px 6px; }
   .training-note { padding-inline: 12px; }
   .profile-columns { grid-template-columns: 1fr; gap: 12px; }
+  .arena-overview { grid-template-areas: "stats" "squad"; }
   .profile-hero.has-portrait .hero-content { max-width: calc(100% - 68px); }
   .profile-picture { right: 6px; width: clamp(95px, 22vw, 145px); }
   .profile-hero .club-mark { width: 65px; height: 65px; }

@@ -226,7 +226,7 @@ export async function playerProgressions(ids, interval, signal, paced = false) {
 
 async function scoutingCandidates(filters, cursor, signal, order, market, withCount) {
   const limit = market ? LISTING_PAGE_SIZE : DATABASE_REQUEST_LIMIT;
-  const params = { ...(market ? activeListingFilters : {}), limit };
+  const params = { ...(market ? activeListingFilters : { excludingMflOwned: true }), limit };
   const minPrice = market ? number(filters.priceMin) : null;
   const maxPrice = market ? number(filters.priceMax) : null;
   // PlayMFL accepts whole-dollar bounds. Check the exact bounds on the returned listings.
@@ -287,7 +287,8 @@ async function scoutingCandidates(filters, cursor, signal, order, market, withCo
     if (!last || last === before) throw new Error("MFL could not advance to the next player page. Try again.");
     next = prefix + last;
   }
-  return { rows: [...players.values()], cursor: next, total, prefix };
+  const rows = [...players.values()].filter(({ person }) => market || !person.inMflReserve);
+  return { rows, cursor: next, total, prefix };
 }
 
 export function createScoutingLoader(filters, order, { market = false, batchSize = SCOUTING_PAGE_SIZE } = {}) {
@@ -366,6 +367,49 @@ export async function walletClubs(wallet) {
     clubs.set(team.id, { ...details, owned: owned || previous?.owned === true, staffRoles });
   }
   return [...clubs.values()];
+}
+
+export async function arenaManager(wallet) {
+  const address = normaliseAddress(wallet);
+  if (!address) throw new Error("Enter a valid Flow wallet address.");
+  let data;
+  try {
+    data = await get("/arena/managers/" + address);
+  } catch (error) {
+    if (error.status === 404) return null;
+    throw error;
+  }
+  if (!data?.ladder || !data?.career) throw new Error("MFL returned an incomplete Arena profile.");
+
+  const { ladder, career, squad } = data;
+  const formation = squad?.formation;
+  return {
+    ladder: { tier: ladder.tier, ap: number(ladder.ap), rank: number(ladder.rank), divisionRank: number(ladder.divisionRank) },
+    career: {
+      matches: number(career.matchesPlayed), wins: number(career.wins), draws: number(career.draws), losses: number(career.losses),
+      cleanSheets: number(career.cleanSheets), bestStreak: number(career.bestStreak), peakTier: career.peakTier,
+    },
+    form: Array.isArray(data.recentForm) ? data.recentForm.filter(result => ["W", "D", "L"].includes(result)) : [],
+    xiOvr: number(squad?.xiOvr),
+    formation: typeof formation?.type === "string" ? formation.type : "",
+    slots: (Array.isArray(formation?.positions) ? formation.positions : []).flatMap(slot => {
+      const id = recordId(slot?.playerId);
+      if (!id || !Number.isInteger(slot.index) || slot.index < 0) return [];
+      return [{ id, index: slot.index, captain: slot.captain === true }];
+    }).sort((a, b) => a.index - b.index),
+    players: (Array.isArray(squad?.players) ? squad.players : []).map(toPlayer).filter(Boolean),
+  };
+}
+
+export async function arenaTierNames() {
+  const config = await get("/arena/config");
+  const divisions = config?.ladder?.divisions;
+  if (!Array.isArray(divisions)) return {};
+  return Object.fromEntries(divisions.flatMap(({ key, tiers }) => {
+    const title = { semipro: "Semi-pro", worldclass: "World Class" }[key] ?? readable(key);
+    return (Array.isArray(tiers) ? tiers : []).map(tier => [tier,
+      tiers.length > 1 ? `${title} · ${readable(tier)}` : title]);
+  }));
 }
 
 async function playerDetail(id, signal) {

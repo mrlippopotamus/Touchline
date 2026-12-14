@@ -1,6 +1,6 @@
 import {
   ATTRIBUTES, MARKETPLACE_LISTING_LIMIT, MATCH_PAGE_SIZE, POSITIONS, PROGRESSION_WINDOW_DAYS, PROGRESSION_WINDOW_INTERVAL,
-  SCOUTING_PAGE_SIZE, SCOUTING_PRICE, SCOUTING_RANGES, SCOUTING_SEASONS, club, clubPlayers,
+  SCOUTING_PAGE_SIZE, SCOUTING_PRICE, SCOUTING_RANGES, SCOUTING_SEASONS, arenaManager, arenaTierNames, club, clubPlayers,
   clubHistoryPage, clubMatches, clubMatchStats, clubPlayerGains, clubProgressionHistories, clubTrainingCoaches,
   createScoutingLoader, experienceHistory, formationPositions, hasScoutMatchStats, hasSeasonBounds, headToHeadMatches, initialPlayerAge,
   matchPage, matchesScoutingGain, matchesSeasonBounds, normaliseAddress, number,
@@ -107,7 +107,7 @@ function getRoute() {
     const clubView = !view || view === "roster" ? "squad" : view;
     if (section === "clubs" && Object.hasOwn(clubSections, clubView)) return { section, id, view: clubView };
   }
-  if (section === "agency" || section === "clubs" || section === "progression") return { section };
+  if (["agency", "arena", "clubs", "progression"].includes(section)) return { section };
   return { section: "players" };
 }
 
@@ -239,6 +239,7 @@ function renderHome() {
     <div class="home-explore-grid">
       <div class="home-explore-links">
         ${homeToolLink("Database", "Find players by position, ratings and progression.", "#/database", icon("search"))}
+        ${homeToolLink("Arena", "Your current squad, ladder rank and match record.", "#/arena", icon("emoji_events"))}
         ${homeToolLink("Results", "Review matches and compare formations by engine version.", "./results/#matches", icon("sports_soccer"))}
       </div>
       <section class="home-prices" aria-label="Listing price lookup">
@@ -467,6 +468,108 @@ function renderClubs() {
   return hero + metrics +
     clubGroup("Owned clubs", "owned-clubs-title", owned, query, searchBox("clubs-search", "clubs", "Search all clubs", state.query)) +
     clubGroup("Staff clubs", "staff-clubs-title", staff, query);
+}
+
+function arenaRank(rank) {
+  if (rank === 0) return "Unranked";
+  return rank > 0 ? "#" + showNumber(rank) : "—";
+}
+
+function arenaRecord({ ladder, career, form }, tierNames) {
+  const outcomes = { W: "Win", D: "Draw", L: "Loss" };
+  const winRate = career.matches > 0 && career.wins !== null ? percentFormat.format(career.wins / career.matches) : "—";
+  const careerStats = [
+    ["Matches played", showNumber(career.matches)], ["Wins", showNumber(career.wins)],
+    ["Draws", showNumber(career.draws)], ["Losses", showNumber(career.losses)], ["Win rate", winRate],
+    ["Clean sheets", showNumber(career.cleanSheets)], ["Best streak", showNumber(career.bestStreak)],
+    ["Peak tier", tierNames[career.peakTier] || readable(career.peakTier) || "—"],
+  ];
+  return `<section class="panel arena-record" aria-labelledby="arena-record-title">
+    <div class="panel-heading"><h2 id="arena-record-title">Arena stats</h2></div>
+    <ul class="profile-facts">
+      <li><span>Division rank</span><strong class="number">${arenaRank(ladder.divisionRank)}</strong></li>
+      <li><span>Recent form</span><div class="scout-form">${form.map(result => scoutResult(outcomes[result])).join("") || "—"}</div></li>
+    </ul>
+    <h3 id="arena-career-title">Career record</h3>
+    <ul class="profile-facts" aria-labelledby="arena-career-title">
+      ${careerStats.map(([label, value]) => `<li><span>${label}</span><strong class="number">${esc(value)}</strong></li>`).join("")}
+    </ul>
+  </section>`;
+}
+
+function arenaSquadPanel(profile, roster, roles) {
+  const players = new Map([...(roster?.value ?? []), ...(profile?.players ?? [])].map(person => [person.id, person]));
+  const total = players.size;
+  const lineup = (profile?.slots ?? []).flatMap(slot => {
+    const person = players.get(slot.id);
+    if (!person) return [];
+    players.delete(slot.id);
+    return [{ ...slot, person }];
+  });
+  const reserves = [...players.values()].sort((a, b) => (b.overall ?? 0) - (a.overall ?? 0) || a.name.localeCompare(b.name));
+  const groups = [
+    ["Starting XI", lineup.filter(slot => slot.index < 11)],
+    ["Substitutes", lineup.filter(slot => slot.index >= 11)],
+    [lineup.length ? "Other squad players" : "Squad players", reserves.map(person => ({ person }))],
+  ];
+  const details = [profile?.formation && formationLabel(profile.formation), total && `${showNumber(total)} players`].filter(Boolean);
+  const table = total ? `<div class="table-scroll arena-squad-scroll"><table class="data-table" aria-labelledby="arena-squad-title">
+    <thead><tr><th scope="col">Player</th><th scope="col">Position</th><th scope="col" class="stat-col">Age</th>
+      <th scope="col" class="stat-col">OVR</th></tr></thead>
+    ${groups.filter(([, rows]) => rows.length).map(([label, rows]) => `<tbody>
+      <tr><th scope="rowgroup" colspan="4">${label}</th></tr>
+      ${rows.map(({ person, index, captain }) => {
+        const role = roles?.find(slot => slot.index === index)?.position;
+        return `<tr><td>${playerName(person)}</td><td><div class="arena-position">
+          ${role ? `<span class="position-tag primary-position">${esc(role)}</span>` : positions(person)}
+          ${captain ? '<span class="arena-captain" aria-label="Captain" title="Captain">C</span>' : ""}</div></td>
+          <td class="stat-col">${showNumber(person.age)}</td><td class="stat-col">${playerOvr(person.overall)}</td></tr>`;
+      }).join("")}
+    </tbody>`).join("")}
+  </table></div>` : "";
+  let status = "";
+  if (roster?.status === "loading") status = loading("Loading Arena club players", total ? 1 : 4);
+  else if (roster?.status === "error") status = loadError(roster, "Arena club players couldn't be loaded");
+  else if (!total) status = notice("No Arena squad found", "PlayMFL has no Arena squad players for this wallet.", { symbol: "groups" });
+  return `<section class="panel arena-squad" aria-labelledby="arena-squad-title">
+    <div class="panel-heading"><div><h2 id="arena-squad-title">Arena squad</h2>
+      ${details.length ? `<p class="heading-meta">${details.map(esc).join(" · ")}</p>` : ""}</div></div>${table}${status}
+  </section>`;
+}
+
+function renderArena() {
+  const description = "View your Arena squad, ladder rank and match record.";
+  const address = walletAddress;
+  if (!address) return pageHero("Arena", description);
+  const clubs = walletClubResource();
+  const manager = resource("arena-manager:" + address, () => arenaManager(address), agencyRefreshMs);
+  const team = clubs.value?.find(club => club.owned && club.type === "Arena");
+  const profile = manager.value;
+  const tierNames = profile ? resource("arena-tier-names", arenaTierNames, 60 * 60 * 1000).value ?? {} : {};
+  const tier = tierNames[profile?.ladder.tier] || readable(profile?.ladder.tier);
+  const hero = team ? `<section class="hero profile-hero profile-club has-portrait">
+    <div class="hero-content"><h1>${esc(team.name)}</h1><p>${["Arena", tier].filter(Boolean).map(esc).join(" · ")}</p>${walletStrip()}</div>
+    <div class="profile-picture">${clubMark(team)}</div>
+  </section>` : pageHero("Arena", tier ? esc(tier) : description);
+  const errors = [[manager, "Arena stats couldn't be loaded"], [clubs, "Arena club couldn't be loaded"]]
+    .filter(([entry]) => entry.status === "error")
+    .map(([entry, title]) => `<section class="panel section-gap">${loadError(entry, title)}</section>`).join("");
+  if (!team && !profile) {
+    if (errors) return hero + errors;
+    const pending = [clubs, manager].some(entry => entry.status === "loading");
+    const body = pending ? loading("Loading Arena profile") :
+      notice("No Arena club found", "PlayMFL does not list an Arena club for this wallet.", { symbol: "emoji_events" });
+    return hero + `<section class="panel section-gap">${body}</section>`;
+  }
+  const roster = team ? resource("club-roster:" + team.id, () => clubPlayers(team.id), agencyRefreshMs) : null;
+  const roles = profile?.formation ? resource("formation-positions", formationPositions).value?.[profile.formation] : null;
+  const squad = arenaSquadPanel(profile, roster, Array.isArray(roles) ? roles : []);
+  if (!profile) return hero + errors + `<div class="section-gap">${squad}</div>`;
+  return hero + errors + `<div class="metric-grid arena-summary" aria-label="Arena summary">
+    ${metric("Arena points (AP)", showNumber(profile.ladder.ap), "emoji_events")}
+    ${metric("Ladder rank", arenaRank(profile.ladder.rank), "show_chart")}
+    ${metric("Starting XI OVR", showNumber(profile.xiOvr), "groups")}
+  </div><div class="profile-columns arena-overview">${arenaRecord(profile, tierNames)}${squad}</div>`;
 }
 
 function getGain(changes, field) {
@@ -1976,7 +2079,7 @@ function render(preserveFocus = false) {
   }
   const selection = focusId && active instanceof HTMLInputElement ? [active.selectionStart, active.selectionEnd] : null;
   const openTimeline = main.querySelector(".timeline")?.open;
-  const scrollSelector = ".scouting-table-scroll, .marketplace-scroll";
+  const scrollSelector = ".scouting-table-scroll, .marketplace-scroll, .arena-squad-scroll";
   const tableScroll = preserveFocus ? main.querySelector(scrollSelector)?.scrollLeft : 0;
   const page = getRoute();
   if (page.section !== "marketplace" || page.view !== "latest") stopMarketplaceHistory();
@@ -1987,6 +2090,7 @@ function render(preserveFocus = false) {
   let view;
   if (page.section === "home") view = renderHome();
   else if (page.section === "agency") view = renderAgency();
+  else if (page.section === "arena") view = renderArena();
   else if (page.section === "clubs") view = page.id ? renderClub(page.id, page.view) : renderClubs();
   else if (page.section === "progression") view = renderProgression();
   else if (page.section === "database") view = renderScouting(databaseSearch);
@@ -2333,7 +2437,7 @@ function refreshVisibleData() {
   const route = getRoute();
   const scouting = activeScoutingView(route);
   if (scouting) refreshScoutingRollover(scouting);
-  else if (["players", "clubs", "progression"].includes(route.section)) render(true);
+  else if (["players", "clubs", "progression", "arena"].includes(route.section)) render(true);
 }
 document.addEventListener("visibilitychange", refreshVisibleData);
 window.setInterval(refreshVisibleData, agencyRefreshMs);
