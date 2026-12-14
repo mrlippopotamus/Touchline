@@ -43,6 +43,19 @@ const escapeChars = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'"
 const resources = new Map();
 const filters = new Map();
 const gainFields = [{ key: "overall", title: "Overall", short: "OVR" }, ...ATTRIBUTES];
+const playerListAttributes = ATTRIBUTES.filter(({ key }) => key !== "goalkeeping");
+const playerListColumns = [
+  { key: "name", short: "Player", title: "Player name", sorts: [["ascending", "Name A–Z"], ["descending", "Name Z–A"]] },
+  { key: "position", short: "Position", title: "Primary position", sorts: [["ascending", "Position A–Z"], ["descending", "Position Z–A"]] },
+  { key: "age", short: "Age", title: "Age", numeric: true, sorts: [["ascending", "Youngest"], ["descending", "Oldest"]] },
+  { key: "overall", short: "OVR", title: "OVR", numeric: true, sorts: [["descending", "Highest OVR"], ["ascending", "Lowest OVR"]] },
+  ...playerListAttributes.map(field => ({ ...field, numeric: true, attribute: true,
+    sorts: [["descending", `Highest ${field.short}`], ["ascending", `Lowest ${field.short}`]],
+  })),
+];
+const squadSortOptions = playerListColumns.flatMap(({ key, sorts }) => sorts.map(([direction, label]) => [`${key}:${direction}`, label]));
+const playerSortOptions = ["overall:descending", "name:ascending", "age:ascending"]
+  .map(value => squadSortOptions.find(([sort]) => sort === value));
 const playerRarityTiers = [
   { minimum: 95, name: "Ultimate" },
   { minimum: 85, name: "Legendary" },
@@ -148,7 +161,7 @@ function resource(key, load, maxAge = Infinity, cache = resources) {
 }
 
 function filterFor(scope) {
-  if (!filters.has(scope)) filters.set(scope, { query: "", position: "", sort: "rating", field: "overall", page: 0 });
+  if (!filters.has(scope)) filters.set(scope, { query: "", position: "", sort: "overall:descending", field: "overall", page: 0 });
   return filters.get(scope);
 }
 
@@ -344,33 +357,50 @@ function matchesSearch(person, query) {
   return person.name.toLowerCase().includes(term) || person.id.includes(term);
 }
 
-function playerList(players, scope, title, emptyMessage) {
+function playerSortValue(person, field) {
+  if (field === "position") return person.positions[0] || null;
+  if (field === "overall" && (person.overall < 0 || person.overall > 100)) return null;
+  return person[field] ?? person.attributes[field] ?? null;
+}
+
+function playerList(players, scope, title, emptyMessage, { sortableColumns = false } = {}) {
   const state = filterFor(scope);
+  const [sortField, direction] = state.sort.split(":");
   const sorted = players.filter(person => matchesSearch(person, state.query) && (!state.position || person.positions.includes(state.position)));
-  if (state.sort === "name") sorted.sort((a, b) => a.name.localeCompare(b.name));
-  else if (state.sort === "youngest") sorted.sort((a, b) => (a.age ?? Infinity) - (b.age ?? Infinity) || sortByRating(a, b));
-  else sorted.sort(sortByRating);
+  sorted.sort((a, b) => {
+    const first = playerSortValue(a, sortField);
+    const second = playerSortValue(b, sortField);
+    const missing = Number(first === null) - Number(second === null);
+    if (first === null || second === null) return missing || sortByRating(a, b);
+    const difference = typeof first === "string" ? first.localeCompare(second) : first - second;
+    return (direction === "ascending" ? difference : -difference) || (sortField === "name" ? 0 : sortByRating(a, b));
+  });
   state.page = Math.min(state.page, Math.max(0, Math.ceil(sorted.length / pageSize) - 1));
   const visible = sorted.slice(state.page * pageSize, (state.page + 1) * pageSize);
-  const attrs = ATTRIBUTES.filter(attribute => attribute.key !== "goalkeeping");
+  const attributeClass = sortableColumns ? "stat-col" : "stat-col desktop-col";
   return `<section class="panel" aria-label="${esc(title)}">
     <div class="panel-heading">
       <div><h2>${esc(title)}</h2><p class="heading-meta" role="status">${showNumber(sorted.length)} ${sorted.length === 1 ? "player" : "players"}</p></div>
       ${players.length ? `<div class="filters">
         ${searchBox("players-search", scope, "Search player or ID", state.query)}
         ${selectBox("players-position", "Filter by position", [["", "All positions"], ...POSITIONS.map(pos => [pos, pos])], state.position, scope, "position")}
-        ${selectBox("players-sort", "Sort players", [["rating", "Highest OVR"], ["name", "Name A–Z"], ["youngest", "Youngest"]], state.sort, scope, "sort")}
+        ${selectBox("players-sort", "Sort players", sortableColumns ? squadSortOptions : playerSortOptions, state.sort, scope, "sort")}
       </div>` : ""}
     </div>
-    ${visible.length ? `<div class="table-scroll" tabindex="0" aria-label="Player list">
-      <table class="data-table">
+    ${visible.length ? `<div class="table-scroll${sortableColumns ? " club-squad-scroll" : ""}" tabindex="0" aria-label="Player list">
+      <table class="data-table${sortableColumns ? " club-squad-table" : ""}">
         <caption class="visually-hidden">${esc(title)}</caption>
-        <thead><tr><th scope="col">Player</th><th scope="col">Position</th><th class="stat-col" scope="col">Age</th><th class="stat-col" scope="col">OVR</th>
-          ${attrs.map(({ short, title }) => `<th class="stat-col desktop-col" scope="col" title="${title}">${short}</th>`).join("")}
-        </tr></thead>
+        <thead><tr>${playerListColumns.map(({ key, short, title, numeric, attribute }) => {
+          const cssClass = numeric ? ` class="${attribute ? attributeClass : "stat-col"}"` : "";
+          const sort = sortableColumns && key === sortField ? ` aria-sort="${direction}"` : "";
+          const heading = sortableColumns ? `<button id="squad-sort-${key}" class="column-sort-button" type="button" data-action="sort-squad"
+            data-scope="${scope}" data-field="${key}" aria-label="Sort by ${title}">${short}</button>
+            <span class="column-sort-indicator" aria-hidden="true"></span>` : short;
+          return `<th scope="col"${cssClass}${sort} title="${title}">${heading}</th>`;
+        }).join("")}</tr></thead>
         <tbody>${visible.map(person => `<tr>
           <td>${playerName(person)}</td><td>${positions(person)}</td><td class="stat-col">${showNumber(person.age)}</td><td class="stat-col">${playerOvr(person.overall)}</td>
-          ${attrs.map(({ key }) => `<td class="stat-col desktop-col attribute-number">${showNumber(person.attributes[key])}</td>`).join("")}
+          ${playerListAttributes.map(({ key }) => `<td class="${attributeClass} attribute-number">${showNumber(person.attributes[key])}</td>`).join("")}
         </tr>`).join("")}</tbody>
       </table></div>
       ${pagination(sorted.length, state.page, scope)}`
@@ -1587,7 +1617,7 @@ function renderClub(id, view) {
   if (view !== "squad") return header + clubMatchPanel(id, view, detail);
   const roster = resource("club-roster:" + id, () => clubPlayers(id), agencyRefreshMs);
   return header + (detail.status === "error" ? `<div class="panel section-gap">${loadError(detail, "Club details couldn't be loaded")}</div>` : "") +
-    `<div class="club-roster">${roster.status === "ready" ? playerList(roster.value, "club-" + id, "Club squad", "MFL lists no players in this club’s squad.") :
+    `<div class="club-roster">${roster.status === "ready" ? playerList(roster.value, "club-" + id, "Club squad", "MFL lists no players in this club’s squad.", { sortableColumns: true }) :
       `<section class="panel">${roster.status === "loading" ? loading("Loading club squad") : loadError(roster, "Squad couldn't be loaded")}</section>`}
     </div>`;
 }
@@ -2079,7 +2109,7 @@ function render(preserveFocus = false) {
   }
   const selection = focusId && active instanceof HTMLInputElement ? [active.selectionStart, active.selectionEnd] : null;
   const openTimeline = main.querySelector(".timeline")?.open;
-  const scrollSelector = ".scouting-table-scroll, .marketplace-scroll, .arena-squad-scroll";
+  const scrollSelector = ".scouting-table-scroll, .marketplace-scroll, .arena-squad-scroll, .club-squad-scroll";
   const tableScroll = preserveFocus ? main.querySelector(scrollSelector)?.scrollLeft : 0;
   const page = getRoute();
   if (page.section !== "marketplace" || page.view !== "latest") stopMarketplaceHistory();
@@ -2258,6 +2288,16 @@ document.addEventListener("click", event => {
       resources.delete(button.dataset.key);
       render();
       break;
+    case "sort-squad": {
+      const state = filterFor(button.dataset.scope);
+      const column = playerListColumns.find(({ key }) => key === button.dataset.field);
+      const [[first], [second]] = column.sorts;
+      const defaultSort = `${column.key}:${first}`;
+      state.sort = state.sort === defaultSort ? `${column.key}:${second}` : defaultSort;
+      state.page = 0;
+      render(true);
+      break;
+    }
     case "sort-training": {
       const state = filterFor(button.dataset.scope);
       const field = button.dataset.field;
