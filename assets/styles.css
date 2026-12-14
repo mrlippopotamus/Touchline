@@ -452,6 +452,18 @@ input::placeholder, textarea::placeholder { color: var(--soft); }
 .club-match-stats tr[data-stat="overall"] td, .club-match-stats tr[data-stat="xG"] td { color: var(--lime-text); }
 .club-match-note { margin-top: 5px; text-align: center; font-size: .84rem; color: var(--muted); }
 .club-match-note .text-button { margin-left: 4px; }
+.fixture-xp {
+  display: grid; gap: 4px; margin-top: 11px; padding: 9px 11px; border: 1px solid var(--line);
+  border-radius: 8px; background: var(--panel); color: var(--muted); font-size: .84rem;
+}
+.fixture-xp h3 { font-size: .93rem; }
+.fixture-xp h3, .fixture-xp strong { color: var(--ink); }
+.fixture-xp.is-warning {
+  border-color: color-mix(in srgb, var(--caution) 42%, var(--line)); background: var(--caution-panel);
+}
+.fixture-xp.is-warning h3 { color: var(--caution); }
+.fixture-xp-ratings { display: flex; flex-wrap: wrap; gap: 3px 15px; }
+.fixture-xp .text-button { margin-left: 4px; }
 
 .fixture-scout { margin-top: 12px; border-top: 1px solid var(--line); }
 .scout-toggle {

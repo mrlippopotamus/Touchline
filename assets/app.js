@@ -1,12 +1,12 @@
 import {
   ATTRIBUTES, MARKETPLACE_LISTING_LIMIT, MATCH_PAGE_SIZE, POSITIONS, PROGRESSION_WINDOW_DAYS, PROGRESSION_WINDOW_INTERVAL,
   SCOUTING_PAGE_SIZE, SCOUTING_PRICE, SCOUTING_RANGES, SCOUTING_SEASONS, arenaManager, arenaTierNames, club, clubPlayers,
-  clubHistoryPage, clubMatches, clubMatchStats, clubPlayerGains, clubProgressionHistories, clubTrainingCoaches,
+  clubHistoryPage, clubMatches, clubMatchStats, clubPlayerGains, clubProgressionHistories, clubRecentCompetitiveMatches, clubTrainingCoaches,
   createScoutingLoader, experienceHistory, formationPositions, hasScoutMatchStats, hasSeasonBounds, headToHeadMatches, initialPlayerAge,
-  matchPage, matchesScoutingGain, matchesSeasonBounds, normaliseAddress, number,
+  matchPage, matchStartingOveralls, matchXpLoss, matchesScoutingGain, matchesSeasonBounds, normaliseAddress, number,
   comparableAskingPrices, latestPlayerListings, lowestPreviousListing, opponentMatchReports, opponentRecentMatches,
   opponentStandings, player, playerListing, playerProgressions, previousListingPage, readable,
-  recentProgressionSources, seasonsInMfl, walletClubs, walletPlayers, walletProgression,
+  recentProgressionSources, seasonsInMfl, squadTrainingBenchmark, trainingXpLoss, walletClubs, walletPlayers, walletProgression,
 } from "./mfl.js";
 import { startRanking, indexBatch, rankingPage } from "./scouting-index.js";
 import { canVerifyRelease, currentMflRollover, loadScoutingSeasons, packedThisSeason } from "./scouting-seasons.js";
@@ -24,6 +24,7 @@ const pageSize = 18;
 const clubMatchPageSize = 5;
 const clubMatchRefreshMs = 5 * 60 * 1000;
 const scoutMatchCount = 5;
+const matchXpTargetGap = 4;
 const recentProgressionRefreshMs = 5 * 60 * 1000;
 const agencyRefreshMs = 5 * 60 * 1000;
 const clubTrainingRefreshMs = 5 * 60 * 1000;
@@ -33,6 +34,8 @@ const leagueNames = ["Diamond", "Platinum", "Gold", "Silver", "Bronze", "Iron", 
 const numberFormat = new Intl.NumberFormat();
 const xgFormat = new Intl.NumberFormat(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const percentFormat = new Intl.NumberFormat(undefined, { style: "percent" });
+const averageOvrFormat = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
+const xpLossFormat = new Intl.NumberFormat(undefined, { style: "percent", maximumFractionDigits: 1 });
 const priceFormat = new Intl.NumberFormat(undefined, { style: "currency", currency: "USD", currencyDisplay: "narrowSymbol" });
 const listingTime = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
 const dateFormat = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
@@ -53,7 +56,10 @@ const playerListColumns = [
     sorts: [["descending", `Highest ${field.short}`], ["ascending", `Lowest ${field.short}`]],
   })),
 ];
-const squadSortOptions = playerListColumns.flatMap(({ key, sorts }) => sorts.map(([direction, label]) => [`${key}:${direction}`, label]));
+const trainingXpColumn = { key: "trainingXp", short: "Training XP", title: "Estimated training XP loss", numeric: true,
+  sorts: [["descending", "Highest training XP loss"], ["ascending", "Lowest training XP loss"]] };
+const squadListColumns = playerListColumns.flatMap(column => column.key === "overall" ? [column, trainingXpColumn] : [column]);
+const squadSortOptions = squadListColumns.flatMap(({ key, sorts }) => sorts.map(([direction, label]) => [`${key}:${direction}`, label]));
 const playerSortOptions = ["overall:descending", "name:ascending", "age:ascending"]
   .map(value => squadSortOptions.find(([sort]) => sort === value));
 const playerRarityTiers = [
@@ -357,19 +363,29 @@ function matchesSearch(person, query) {
   return person.name.toLowerCase().includes(term) || person.id.includes(term);
 }
 
-function playerSortValue(person, field) {
+function playerSortValue(person, field, trainingAverage) {
   if (field === "position") return person.positions[0] || null;
+  if (field === "trainingXp") return trainingXpLoss(person.overall, trainingAverage);
   if (field === "overall" && (person.overall < 0 || person.overall > 100)) return null;
   return person[field] ?? person.attributes[field] ?? null;
 }
 
-function playerList(players, scope, title, emptyMessage, { sortableColumns = false } = {}) {
+function trainingXpCell(person, benchmark) {
+  const loss = trainingXpLoss(person.overall, benchmark?.average);
+  if (loss === null) return '<td class="stat-col">—</td>';
+  if (loss === 0) return '<td class="stat-col muted">0%</td>';
+  return `<td class="stat-col negative">${loss < .001 ? "&lt;0.1% loss" : xpLossFormat.format(-loss)}</td>`;
+}
+
+function playerList(players, scope, title, emptyMessage, { sortableColumns = false, estimateTrainingXp = false } = {}) {
   const state = filterFor(scope);
   const [sortField, direction] = state.sort.split(":");
+  const training = estimateTrainingXp ? squadTrainingBenchmark(players) : null;
+  const columns = sortableColumns ? squadListColumns : playerListColumns;
   const sorted = players.filter(person => matchesSearch(person, state.query) && (!state.position || person.positions.includes(state.position)));
   sorted.sort((a, b) => {
-    const first = playerSortValue(a, sortField);
-    const second = playerSortValue(b, sortField);
+    const first = playerSortValue(a, sortField, training?.average);
+    const second = playerSortValue(b, sortField, training?.average);
     const missing = Number(first === null) - Number(second === null);
     if (first === null || second === null) return missing || sortByRating(a, b);
     const difference = typeof first === "string" ? first.localeCompare(second) : first - second;
@@ -380,7 +396,8 @@ function playerList(players, scope, title, emptyMessage, { sortableColumns = fal
   const attributeClass = sortableColumns ? "stat-col" : "stat-col desktop-col";
   return `<section class="panel" aria-label="${esc(title)}">
     <div class="panel-heading">
-      <div><h2>${esc(title)}</h2><p class="heading-meta" role="status">${showNumber(sorted.length)} ${sorted.length === 1 ? "player" : "players"}</p></div>
+      <div><h2>${esc(title)}</h2><p class="heading-meta" role="status">${showNumber(sorted.length)} ${sorted.length === 1 ? "player" : "players"}</p>
+        ${training ? `<p class="heading-meta">Top ${training.count} squad average ${averageOvrFormat.format(training.average)} OVR · Estimated training XP loss</p>` : ""}</div>
       ${players.length ? `<div class="filters">
         ${searchBox("players-search", scope, "Search player or ID", state.query)}
         ${selectBox("players-position", "Filter by position", [["", "All positions"], ...POSITIONS.map(pos => [pos, pos])], state.position, scope, "position")}
@@ -390,7 +407,7 @@ function playerList(players, scope, title, emptyMessage, { sortableColumns = fal
     ${visible.length ? `<div class="table-scroll${sortableColumns ? " club-squad-scroll" : ""}" tabindex="0" aria-label="Player list">
       <table class="data-table${sortableColumns ? " club-squad-table" : ""}">
         <caption class="visually-hidden">${esc(title)}</caption>
-        <thead><tr>${playerListColumns.map(({ key, short, title, numeric, attribute }) => {
+        <thead><tr>${columns.map(({ key, short, title, numeric, attribute }) => {
           const cssClass = numeric ? ` class="${attribute ? attributeClass : "stat-col"}"` : "";
           const sort = sortableColumns && key === sortField ? ` aria-sort="${direction}"` : "";
           const heading = sortableColumns ? `<button id="squad-sort-${key}" class="column-sort-button" type="button" data-action="sort-squad"
@@ -400,6 +417,7 @@ function playerList(players, scope, title, emptyMessage, { sortableColumns = fal
         }).join("")}</tr></thead>
         <tbody>${visible.map(person => `<tr>
           <td>${playerName(person)}</td><td>${positions(person)}</td><td class="stat-col">${showNumber(person.age)}</td><td class="stat-col">${playerOvr(person.overall)}</td>
+          ${sortableColumns ? trainingXpCell(person, training) : ""}
           ${playerListAttributes.map(({ key }) => `<td class="${attributeClass} attribute-number">${showNumber(person.attributes[key])}</td>`).join("")}
         </tr>`).join("")}</tbody>
       </table></div>
@@ -1403,10 +1421,60 @@ function scoutMatchPlan(match, clubId, recentRows, meetingEntry, dependencies) {
     <p>The xG score uses the Matrix’s starting XI OVR adjustment where ratings are available. It favours direct meetings and formations they use often, gives less weight to known older engines, and discounts small samples. Each linked PlayMFL match counts once. Starters come from your current squad’s listed positions.</p></details>` : ""}`);
 }
 
+function scoutHistory(squadId, paced = false) {
+  return resource("scout-history:" + squadId, () => opponentRecentMatches(squadId, paced), clubMatchRefreshMs);
+}
+
+function recentCompetitiveFixtures(history, match) {
+  return (history.value ?? []).filter(previous => previous.id !== match.id && (!match.date || previous.date < match.date));
+}
+
+function fixtureXpHistory(side) {
+  const clubId = side?.club?.id;
+  if (clubId) return resource("club-xp-history:" + clubId, () => clubRecentCompetitiveMatches(clubId), clubMatchRefreshMs);
+  return side?.squadId ? scoutHistory(side.squadId, true) : null;
+}
+
+function fixtureMatchXp(match, ownSide, opponent) {
+  const note = (content, warning = false) => `<section class="fixture-xp${warning ? " is-warning" : ""}" aria-label="Match XP estimate">
+    <h3>Match XP</h3>${content}</section>`;
+  const unavailable = (message, entry) => note(`<p>${message}${entry ? `
+    <button class="text-button" type="button" data-action="retry" data-key="${esc(entry.key)}">Try again</button>` : ""}</p>`);
+  const own = match[ownSide];
+  if (!(own?.club || own?.squadId) || !(opponent?.club || opponent?.squadId)) return unavailable("Waiting for both squads to be confirmed.");
+  const histories = [fixtureXpHistory(own), fixtureXpHistory(opponent)];
+  const historyError = histories.find(entry => entry.status === "error");
+  if (historyError) return unavailable("The latest competitive matches couldn't be loaded.", historyError);
+  const pending = note('<p role="status">Checking both squads’ last starting XIs…</p>');
+  if (histories.some(entry => entry.status === "loading")) return pending;
+  const lastMatches = histories.map(history => recentCompetitiveFixtures(history, match)[0]);
+  if (lastMatches.some(previous => !previous)) return unavailable("One or both squads have no recent competitive match before kickoff.");
+
+  const totals = lastMatches.map(previous => resource("match-xi-overalls:" + previous.id,
+    () => matchStartingOveralls(previous.id), clubMatchRefreshMs));
+  const totalsError = totals.find(entry => entry.status === "error");
+  if (totalsError) return unavailable("A starting XI couldn't be loaded.", totalsError);
+  if (totals.some(entry => entry.status === "loading")) return pending;
+  const lineupTotals = totals.map((entry, index) => entry.value[lastMatches[index].side]);
+  const incomplete = lineupTotals.findIndex(total => !Number.isFinite(total));
+  if (incomplete !== -1) return unavailable("PlayMFL has an incomplete starting XI for one of the squads’ last matches.", totals[incomplete]);
+
+  const [ourAverage, opponentAverage] = lineupTotals.map(total => total / 11);
+  const { gap, loss, maximumLoss } = matchXpLoss(ourAverage, opponentAverage);
+  const lossLabel = loss === maximumLoss ? percentFormat.format(loss) : `${percentFormat.format(loss)}–${percentFormat.format(maximumLoss)}`;
+  const suggestLower = gap > matchXpTargetGap;
+  const lowerRating = Math.floor(opponentAverage + matchXpTargetGap);
+  const averages = [ourAverage, opponentAverage].map(average => averageOvrFormat.format(average));
+  return note(`<p class="fixture-xp-ratings">
+    <span title="Played ${formatDate(lastMatches[0].date)}">Our last XI average <strong class="number">${averages[0]} OVR</strong></span>
+    <span title="Played ${formatDate(lastMatches[1].date)}">Opponent’s last XI average <strong class="number">${averages[1]} OVR</strong></span>
+  </p><p>Estimated matchup loss for a ${averages[0]} OVR starter is ${lossLabel} of match XP.${suggestLower
+    ? ` Consider lower-rated starters around ${lowerRating} OVR or below.` : ""}</p>`, suggestLower);
+}
+
 function fixtureScouting(match, opponent, ownSide, clubId) {
   if (!opponent?.squadId) return notice("Opponent scouting unavailable", "MFL has yet to confirm the opponent squad.");
-  const historyKey = "scout-history:" + opponent.squadId;
-  const history = resource(historyKey, () => opponentRecentMatches(opponent.squadId), clubMatchRefreshMs);
+  const history = scoutHistory(opponent.squadId);
   const opponentId = opponent.club?.id;
   const standings = opponentId ? resource("scout-standings:" + opponentId, () => opponentStandings(opponentId), clubMatchRefreshMs) : null;
   const standing = standings?.value?.find(table => table.id === match.competitionId) ?? standings?.value?.find(table => table.type === "LEAGUE");
@@ -1418,7 +1486,7 @@ function fixtureScouting(match, opponent, ownSide, clubId) {
     () => headToHeadMatches(match, ownSide), clubMatchRefreshMs,
   ) : null;
   const meetings = headToHeadPanel(match, ownSide, previousMeetings);
-  const recent = (history.value ?? []).filter(previous => previous.id !== match.id && (!match.date || previous.date < match.date)).slice(0, scoutMatchCount);
+  const recent = recentCompetitiveFixtures(history, match).slice(0, scoutMatchCount);
   const reports = scoutReports(recent);
   const rows = scoutRows(recent, reports?.value);
   const plan = scoutMatchPlan(match, clubId, rows, previousMeetings, [history, reports]);
@@ -1442,6 +1510,7 @@ function clubMatchCard(match, clubId, upcoming, squadIds, expanded) {
     : `<strong class="club-match-score">${matchScore(match)}</strong>`;
   const ownSide = upcoming ? fixtureClubSide(match, clubId, squadIds) : "";
   const opponent = ownSide ? match[ownSide === "home" ? "away" : "home"] : null;
+  const xp = upcoming && !live && match.earnsMatchXp ? fixtureMatchXp(match, ownSide, opponent) : "";
   const scout = upcoming ? `<div class="fixture-scout">
     <button class="scout-toggle" type="button" id="scout-toggle-${match.id}" data-action="scout-fixture" data-id="${match.id}" data-club="${clubId}"
       aria-expanded="${expanded}" aria-controls="scout-panel-${match.id}">
@@ -1455,7 +1524,7 @@ function clubMatchCard(match, clubId, upcoming, squadIds, expanded) {
       ${label ? `<span class="match-outcome" data-outcome="${esc(label.toLowerCase())}">${esc(label)}</span>` : ""}
     </div>
     <div class="club-match-scoreline">${matchSide(match.home, "Home")}${middle}${matchSide(match.away, "Away")}</div>
-    ${upcoming ? scout : matchStatTable(match)}
+    ${upcoming ? xp + scout : matchStatTable(match)}
   </li>`;
 }
 
@@ -1617,7 +1686,8 @@ function renderClub(id, view) {
   if (view !== "squad") return header + clubMatchPanel(id, view, detail);
   const roster = resource("club-roster:" + id, () => clubPlayers(id), agencyRefreshMs);
   return header + (detail.status === "error" ? `<div class="panel section-gap">${loadError(detail, "Club details couldn't be loaded")}</div>` : "") +
-    `<div class="club-roster">${roster.status === "ready" ? playerList(roster.value, "club-" + id, "Club squad", "MFL lists no players in this club’s squad.", { sortableColumns: true }) :
+    `<div class="club-roster">${roster.status === "ready" ? playerList(roster.value, "club-" + id, "Club squad", "MFL lists no players in this club’s squad.",
+      { sortableColumns: true, estimateTrainingXp: team?.type !== "Arena" }) :
       `<section class="panel">${roster.status === "loading" ? loading("Loading club squad") : loadError(roster, "Squad couldn't be loaded")}</section>`}
     </div>`;
 }
@@ -2290,7 +2360,7 @@ document.addEventListener("click", event => {
       break;
     case "sort-squad": {
       const state = filterFor(button.dataset.scope);
-      const column = playerListColumns.find(({ key }) => key === button.dataset.field);
+      const column = squadListColumns.find(({ key }) => key === button.dataset.field);
       const [[first], [second]] = column.sorts;
       const defaultSort = `${column.key}:${first}`;
       state.sort = state.sort === defaultSort ? `${column.key}:${second}` : defaultSort;

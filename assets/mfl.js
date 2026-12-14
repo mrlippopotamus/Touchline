@@ -559,6 +559,43 @@ export async function clubPlayers(id) {
   return list(await get("/clubs/" + id + "/players"), "players", "data", "value").map(toPlayer).filter(Boolean);
 }
 
+// PlayMFL publishes example gaps rather than a formula. Estimate between the published percentages.
+// https://guide.playmfl.com/player-management/progression-and-xp
+const matchXpPenalties = [[0, 0], [2, .02], [4, .08], [6, .17], [8, .28], [10, .42], [15, .75], [20, .90]];
+const trainingXpPenalties = [[0, 0], [2, .01], [4, .02], [6, .05], [8, .08], [10, .13], [15, .28], [20, .50]];
+
+function xpPenalty(gap, penalties) {
+  if (gap <= 0) return 0;
+  for (let i = 1; i < penalties.length; i++) {
+    const [upperGap, upperLoss] = penalties[i];
+    if (gap > upperGap) continue;
+    const [lowerGap, lowerLoss] = penalties[i - 1];
+    return lowerLoss + (upperLoss - lowerLoss) * (gap - lowerGap) / (upperGap - lowerGap);
+  }
+  return penalties.at(-1)[1];
+}
+
+function validOverall(value) {
+  return Number.isFinite(value) && value >= 0 && value <= 100;
+}
+
+export function squadTrainingBenchmark(players) {
+  const ratings = players.map(person => person.overall).filter(validOverall).sort((a, b) => b - a).slice(0, 16);
+  return ratings.length ? { average: ratings.reduce((total, rating) => total + rating, 0) / ratings.length, count: ratings.length } : null;
+}
+
+export function trainingXpLoss(overall, squadAverage) {
+  if (!validOverall(overall) || !validOverall(squadAverage)) return null;
+  return xpPenalty(overall - squadAverage, trainingXpPenalties);
+}
+
+export function matchXpLoss(overall, oppositionAverage) {
+  if (!validOverall(overall) || !validOverall(oppositionAverage)) return null;
+  const gap = overall - oppositionAverage;
+  const loss = xpPenalty(gap, matchXpPenalties);
+  return { gap, loss, maximumLoss: gap >= 20 ? 1 : loss };
+}
+
 export async function clubTrainingCoaches(id) {
   const data = await get("/clubs/" + id + "/training/facilities");
   if (!Array.isArray(data?.coachContracts) || !["SET_UP", "NOT_SET_UP", "NOT_APPLICABLE"].includes(data.setupStatus)) {
@@ -618,6 +655,7 @@ function toClubMatch(raw) {
     status: String(raw.status || ""),
     competition: raw.competition?.name || readable(raw.type),
     competitionId: recordId(raw.competition?.id),
+    earnsMatchXp: raw.type !== "FRIENDLY" && raw.type !== "ARENA" && raw.competition?.withXp !== false,
     home: clubMatchSide(raw, "home"),
     away: clubMatchSide(raw, "away"),
   };
@@ -712,16 +750,24 @@ export async function headToHeadMatches(fixture, ownSide) {
   return [...matches.values()].sort((a, b) => b.date - a.date);
 }
 
-export async function opponentRecentMatches(squadId) {
-  const data = await get("/matches", { squadId, past: true, onlyCompetitions: true, limit: SCOUT_HISTORY_LIMIT });
+async function recentCompetitiveMatches(params, matchesSide, read) {
+  const data = await read("/matches", { ...params, past: true, onlyCompetitions: true, limit: SCOUT_HISTORY_LIMIT });
   const matches = new Map();
   for (const raw of list(data, "matches", "data", "value")) {
     const match = toClubMatch(raw);
     if (!match?.date || match.status !== "ENDED" || raw.type === "FRIENDLY" || !hasFinalScore(match)) continue;
-    if (match.home.squadId === squadId) matches.set(match.id, { ...match, side: "home" });
-    else if (match.away.squadId === squadId) matches.set(match.id, { ...match, side: "away" });
+    if (matchesSide(match.home)) matches.set(match.id, { ...match, side: "home" });
+    else if (matchesSide(match.away)) matches.set(match.id, { ...match, side: "away" });
   }
-  return [...matches.values()].sort((a, b) => b.date - a.date);
+  return [...matches.values()].sort(matchOrder);
+}
+
+export function opponentRecentMatches(squadId, paced = false) {
+  return recentCompetitiveMatches({ squadId }, side => side.squadId === squadId, paced ? scoutingGet : get);
+}
+
+export function clubRecentCompetitiveMatches(clubId) {
+  return recentCompetitiveMatches({ clubId }, side => side.club?.id === clubId, scoutingGet);
 }
 
 export async function opponentStandings(id) {
@@ -919,6 +965,17 @@ export function hasScoutMatchStats(team, rival) {
 
 let scoutReportQueue = Promise.resolve();
 const scoutMatchCache = new Map();
+
+export async function matchStartingOveralls(id) {
+  const cached = scoutMatchCache.get(id);
+  if (cached) return { home: cached.home.overall, away: cached.away.overall };
+  const data = await scoutingGet("/matches/" + id, { withFormations: true });
+  const match = data?.match ?? data;
+  return {
+    home: startingOverall(match?.homeFormation, match?.players),
+    away: startingOverall(match?.awayFormation, match?.players),
+  };
+}
 
 async function scoutMatchReport(id) {
   const saved = scoutMatchCache.get(id);
