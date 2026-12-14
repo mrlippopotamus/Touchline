@@ -21,6 +21,7 @@ const walletError = document.querySelector("#wallet-error");
 const announcement = document.querySelector("#announcement");
 const storageKey = "touchline-active-wallet-v1";
 const pageSize = 18;
+const clubSquadPageSize = 25;
 const clubMatchPageSize = 5;
 const clubMatchRefreshMs = 5 * 60 * 1000;
 const scoutMatchCount = 5;
@@ -377,7 +378,7 @@ function trainingXpCell(person, benchmark) {
   return `<td class="stat-col negative">${loss < .001 ? "&lt;0.1% loss" : xpLossFormat.format(-loss)}</td>`;
 }
 
-function playerList(players, scope, title, emptyMessage, { sortableColumns = false, estimateTrainingXp = false } = {}) {
+function playerList(players, scope, title, emptyMessage, { sortableColumns = false, estimateTrainingXp = false, size = pageSize } = {}) {
   const state = filterFor(scope);
   const [sortField, direction] = state.sort.split(":");
   const training = estimateTrainingXp ? squadTrainingBenchmark(players) : null;
@@ -391,8 +392,8 @@ function playerList(players, scope, title, emptyMessage, { sortableColumns = fal
     const difference = typeof first === "string" ? first.localeCompare(second) : first - second;
     return (direction === "ascending" ? difference : -difference) || (sortField === "name" ? 0 : sortByRating(a, b));
   });
-  state.page = Math.min(state.page, Math.max(0, Math.ceil(sorted.length / pageSize) - 1));
-  const visible = sorted.slice(state.page * pageSize, (state.page + 1) * pageSize);
+  state.page = Math.min(state.page, Math.max(0, Math.ceil(sorted.length / size) - 1));
+  const visible = sorted.slice(state.page * size, (state.page + 1) * size);
   const attributeClass = sortableColumns ? "stat-col" : "stat-col desktop-col";
   return `<section class="panel" aria-label="${esc(title)}">
     <div class="panel-heading">
@@ -421,7 +422,7 @@ function playerList(players, scope, title, emptyMessage, { sortableColumns = fal
           ${playerListAttributes.map(({ key }) => `<td class="${attributeClass} attribute-number">${showNumber(person.attributes[key])}</td>`).join("")}
         </tr>`).join("")}</tbody>
       </table></div>
-      ${pagination(sorted.length, state.page, scope)}`
+      ${pagination(sorted.length, state.page, scope, size)}`
     : notice(players.length ? "No matching players" : "No players found", players.length ? "Try another name, ID or position." : emptyMessage, { symbol: "groups" })}
   </section>`;
 }
@@ -1687,7 +1688,7 @@ function renderClub(id, view) {
   const roster = resource("club-roster:" + id, () => clubPlayers(id), agencyRefreshMs);
   return header + (detail.status === "error" ? `<div class="panel section-gap">${loadError(detail, "Club details couldn't be loaded")}</div>` : "") +
     `<div class="club-roster">${roster.status === "ready" ? playerList(roster.value, "club-" + id, "Club squad", "MFL lists no players in this club’s squad.",
-      { sortableColumns: true, estimateTrainingXp: team?.type !== "Arena" }) :
+      { sortableColumns: true, estimateTrainingXp: team?.type !== "Arena", size: clubSquadPageSize }) :
       `<section class="panel">${roster.status === "loading" ? loading("Loading club squad") : loadError(roster, "Squad couldn't be loaded")}</section>`}
     </div>`;
 }
