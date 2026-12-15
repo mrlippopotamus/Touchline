@@ -21,19 +21,28 @@
         <span>Touchline<small>MFL Tools</small></span>
       </a>
       <nav class="main-nav" aria-label="Main navigation">
-        <div class="agency-nav">
+        <div class="nav-dropdown">
           <a href="#/agency" data-nav="agency"><span class="icon" aria-hidden="true">groups</span>Agency</a>
-          <button class="agency-toggle" type="button" aria-label="Agency sections" aria-expanded="false" aria-controls="agency-menu">
+          <button class="nav-dropdown-toggle" type="button" aria-label="Agency sections" aria-expanded="false" aria-controls="agency-menu">
             <span class="icon" aria-hidden="true">expand_more</span>
           </button>
-          <ul class="agency-menu" id="agency-menu" aria-label="Agency sections" hidden>
+          <ul class="nav-dropdown-menu" id="agency-menu" aria-label="Agency sections" hidden>
             <li><a href="#/players" data-nav="players"><span class="icon" aria-hidden="true">groups</span>Players</a></li>
             <li><a href="#/clubs" data-nav="clubs"><span class="icon" aria-hidden="true">shield</span>Clubs</a></li>
             <li><a href="#/progression" data-nav="progression"><span class="icon" aria-hidden="true">show_chart</span>Progression</a></li>
           </ul>
         </div>
         <a href="#/arena" data-nav="arena"><span class="icon" aria-hidden="true">emoji_events</span>Arena</a>
-        <a href="#/database" data-nav="database"><span class="icon" aria-hidden="true">search</span>Database</a>
+        <div class="nav-dropdown">
+          <a href="#/database" data-nav="database"><span class="icon" aria-hidden="true">search</span>Database</a>
+          <button class="nav-dropdown-toggle" type="button" aria-label="Database sections" aria-expanded="false" aria-controls="database-menu">
+            <span class="icon" aria-hidden="true">expand_more</span>
+          </button>
+          <ul class="nav-dropdown-menu" id="database-menu" aria-label="Database sections" hidden>
+            <li><a href="#/database"><span class="icon" aria-hidden="true">search</span>Database</a></li>
+            <li><a href="#/database/agency-search" data-nav="agency-search"><span class="icon" aria-hidden="true">groups</span>Agency Search</a></li>
+          </ul>
+        </div>
         <a href="#/marketplace" data-nav="marketplace"><span class="nav-price-symbol" aria-hidden="true">$</span>Marketplace</a>
         <a href="results/#matches"><span class="icon" aria-hidden="true">sports_soccer</span>Results</a>
       </nav>
