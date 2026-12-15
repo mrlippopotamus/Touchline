@@ -46,8 +46,8 @@ async function editScan(update) {
   });
 }
 
-export function startRanking(criteria, rolloverAt = null, listingRankId = null) {
-  const prefix = listingRankId ? listingRankId + ":" : "database-excluding-mfl-reserve:";
+export function startRanking(criteria, rolloverAt = null, rankId = null) {
+  const prefix = rankId ? rankId + ":" : "database-excluding-mfl-reserve:";
   const key = prefix + JSON.stringify([rolloverAt, Object.entries(criteria).filter(([, value]) => value !== "").sort()]);
   return editScan((scans, rows, finish) => {
     const request = scans.getAll();
@@ -82,7 +82,7 @@ export function indexBatch(expected, batch, criteria) {
       let pending = matches.length;
       const commit = () => {
         scan.cursor = batch.cursor;
-        scan.checked += batch.rows.length;
+        scan.checked += batch.checked ?? batch.rows.length;
         scan.total ??= batch.total;
         scan.done = !scan.cursor;
         scan.updatedAt = Date.now();
@@ -90,13 +90,17 @@ export function indexBatch(expected, batch, criteria) {
         finish(scan);
       };
       const settled = () => { if (--pending === 0) commit(); };
-      for (const { person, changes, seasons, askingPrice } of matches) {
+      for (const { person, changes, seasons, askingPrice, agencySize } of matches) {
         const overall = Number(changes?.overall) || 0;
         const attribute = Number(changes?.[criteria.field]) || 0;
-        const { id, name, positions, age, attributes, photo, retirement, ownedSince, inMflReserve } = person;
+        const { id, name, positions, age, attributes, photo, retirement, ownedSince, inMflReserve, agentName, ownerWalletAddress } = person;
         const indexed = { run: scan.run, id: Number(id), overall, attribute, position: positions[0] || "",
           person: { id, name, positions, age, attributes, photo, retirement, ownedSince, inMflReserve, overall: person.overall },
           changes: { overall, [criteria.field]: attribute }, seasons, askingPrice };
+        if (agencySize !== undefined) {
+          indexed.agencySize = agencySize;
+          Object.assign(indexed.person, { agentName, ownerWalletAddress });
+        }
         if (Number.isFinite(askingPrice)) indexed.surname = (person.surname || name).normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
         if (seasons !== undefined) {
           indexed.seasonsAsc = seasons ?? Infinity;
@@ -133,8 +137,8 @@ export async function rankingPage(scan, order, page) {
       const item = cursor.result;
       if (!item) return;
       if (skip) { item.advance(skip); skip = 0; return; }
-      const { person, changes, seasons, askingPrice } = item.value;
-      result.push({ person, changes, seasons, askingPrice });
+      const { person, changes, seasons, askingPrice, agencySize } = item.value;
+      result.push({ person, changes, seasons, askingPrice, ...(agencySize === undefined ? {} : { agencySize }) });
       if (result.length < SCOUTING_PAGE_SIZE) item.continue();
     };
     tx.oncomplete = () => resolve(result);

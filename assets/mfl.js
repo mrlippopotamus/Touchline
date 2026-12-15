@@ -36,6 +36,7 @@ export const SCOUTING_RANGES = [
 
 export const SCOUTING_SEASONS = { key: "seasons", title: "Seasons", short: "Seasons", min: 0 };
 export const SCOUTING_PRICE = { key: "price", title: "Listing price ($)", short: "Listing price", step: 0.01 };
+export const SCOUTING_AGENCY_SIZE = { key: "agencySize", title: "Agency size", short: "Agency size", min: 1 };
 
 export function hasSeasonBounds({ seasonsMin, seasonsMax }) {
   return number(seasonsMin) !== null || number(seasonsMax) !== null;
@@ -88,13 +89,15 @@ export function toPlayer(raw) {
   const meta = raw?.metadata || {};
   const id = recordId(raw?.id ?? meta.id);
   if (!id) return null;
+  const ownerWalletAddress = eventWallet(raw.ownedBy?.walletAddress);
   return {
     id,
     name: [meta.firstName, meta.lastName].filter(Boolean).join(" ") || "Player " + id,
     surname: typeof meta.lastName === "string" ? meta.lastName : "",
     agentName: typeof raw.ownedBy?.name === "string" ? raw.ownedBy.name.trim() : "",
+    ownerWalletAddress,
     ownedSince: dateValue(raw.ownedSince),
-    inMflReserve: eventWallet(raw.ownedBy?.walletAddress) === MFL_RESERVE,
+    inMflReserve: ownerWalletAddress === MFL_RESERVE,
     overall: number(meta.overall),
     age: number(meta.age),
     height: number(meta.height),
@@ -291,8 +294,37 @@ async function scoutingCandidates(filters, cursor, signal, order, market, withCo
   return { rows, cursor: next, total, prefix };
 }
 
-export function createScoutingLoader(filters, order, { market = false, batchSize = SCOUTING_PAGE_SIZE } = {}) {
+const agencyCounts = new Map();
+const agencyCountRefreshMs = 5 * 60 * 1000;
+
+async function readAgencyCount(wallet, signal) {
+  const cached = agencyCounts.get(wallet);
+  if (cached && Date.now() - cached.checkedAt < agencyCountRefreshMs) return cached.count;
+  const data = await scoutingGet("/players", { ownerWalletAddress: wallet, limit: 1, withCount: true }, signal);
+  signal?.throwIfAborted();
+  if (!Number.isSafeInteger(data?.count) || data.count < 0) throw new Error("MFL returned an incomplete agency count. Try again.");
+  agencyCounts.set(wallet, { count: data.count, checkedAt: Date.now() });
+  return data.count;
+}
+
+async function filterAgencyCandidates(rows, filters, counts, signal) {
+  const minimum = number(filters.agencySizeMin) ?? 1;
+  const maximum = number(filters.agencySizeMax) ?? Infinity;
+  const matches = [];
+  for (const row of rows) {
+    signal?.throwIfAborted();
+    const wallet = row.person.ownerWalletAddress;
+    if (!wallet) continue;
+    if (!counts.has(wallet)) counts.set(wallet, await readAgencyCount(wallet, signal));
+    const agencySize = counts.get(wallet);
+    if (agencySize >= minimum && agencySize <= maximum) matches.push({ ...row, agencySize });
+  }
+  return matches;
+}
+
+export function createScoutingLoader(filters, order, { market = false, agency = false, batchSize = SCOUTING_PAGE_SIZE } = {}) {
   const size = market ? LISTING_PAGE_SIZE : batchSize;
+  const counts = agency ? new Map() : null;
   let page;
   let previous;
   return async (cursor, signal, withCount = false) => {
@@ -302,7 +334,8 @@ export function createScoutingLoader(filters, order, { market = false, batchSize
       const candidates = await scoutingCandidates(filters, cursor, signal, order, market, withCount);
       page = { ...candidates, start: cursor, offset: 0 };
     }
-    const group = page.rows.slice(page.offset, page.offset + size);
+    const candidates = page.rows.slice(page.offset, page.offset + size);
+    const group = agency ? await filterAgencyCandidates(candidates, filters, counts, signal) : candidates;
     const progressions = group.length ? await playerProgressions(group.map(({ person }) => person.id), filters.interval, signal, true) : {};
     signal?.throwIfAborted();
     const rows = group.map(row => {
@@ -312,10 +345,10 @@ export function createScoutingLoader(filters, order, { market = false, batchSize
       }
       return { ...row, changes: changes ?? {} };
     });
-    const end = page.offset + group.length;
+    const end = page.offset + candidates.length;
     const finished = end === page.rows.length;
-    const next = finished ? page.cursor : page.prefix + group.at(-1).person.id;
-    const result = { rows, cursor: next, total: page.total };
+    const next = finished ? page.cursor : page.prefix + candidates.at(-1).person.id;
+    const result = { rows, cursor: next, total: page.total, ...(agency ? { checked: candidates.length } : {}) };
     // Keep the last result available until the filter or ranking commits its cursor.
     previous = { start: cursor, result };
     if (finished) page = undefined;

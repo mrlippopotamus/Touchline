@@ -1,37 +1,35 @@
-const agencyNav = document.querySelector(".agency-nav");
+for (const dropdown of document.querySelectorAll(".nav-dropdown")) {
+  const toggle = dropdown.querySelector(".nav-dropdown-toggle");
+  const menu = dropdown.querySelector(".nav-dropdown-menu");
 
-if (agencyNav) {
-  const toggle = agencyNav.querySelector(".agency-toggle");
-  const menu = agencyNav.querySelector(".agency-menu");
-
-  function expandAgencyMenu(expanded) {
+  function expandMenu(expanded) {
     toggle.setAttribute("aria-expanded", String(expanded));
     menu.hidden = !expanded;
   }
 
-  agencyNav.addEventListener("pointerenter", event => {
-    if (event.pointerType === "mouse") expandAgencyMenu(true);
+  dropdown.addEventListener("pointerenter", event => {
+    if (event.pointerType === "mouse") expandMenu(true);
   });
-  agencyNav.addEventListener("pointerleave", event => {
-    if (event.pointerType === "mouse" && !agencyNav.contains(document.activeElement)) expandAgencyMenu(false);
+  dropdown.addEventListener("pointerleave", event => {
+    if (event.pointerType === "mouse" && !dropdown.contains(document.activeElement)) expandMenu(false);
   });
-  toggle.addEventListener("click", () => expandAgencyMenu(menu.hidden));
-  agencyNav.addEventListener("focusout", event => {
-    if (!agencyNav.contains(event.relatedTarget)) expandAgencyMenu(false);
+  toggle.addEventListener("click", () => expandMenu(menu.hidden));
+  dropdown.addEventListener("focusout", event => {
+    if (!dropdown.contains(event.relatedTarget)) expandMenu(false);
   });
-  agencyNav.addEventListener("click", event => {
-    if (event.target.closest("a")) expandAgencyMenu(false);
+  dropdown.addEventListener("click", event => {
+    if (event.target.closest("a")) expandMenu(false);
   });
   document.addEventListener("pointerdown", event => {
-    if (!agencyNav.contains(event.target)) expandAgencyMenu(false);
+    if (!dropdown.contains(event.target)) expandMenu(false);
   });
   document.addEventListener("keydown", event => {
     if (event.key !== "Escape" || menu.hidden) return;
-    if (agencyNav.contains(document.activeElement)) {
+    if (dropdown.contains(document.activeElement)) {
       event.preventDefault();
       toggle.focus();
     }
-    expandAgencyMenu(false);
+    expandMenu(false);
   });
-  window.addEventListener("hashchange", () => expandAgencyMenu(false));
+  window.addEventListener("hashchange", () => expandMenu(false));
 }
