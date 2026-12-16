@@ -94,7 +94,9 @@ const scoutingRatingColumns = SCOUTING_RANGES.map(field => ({ ...field, remoteFi
 const scoutingPlayerColumns = [
   { key: "name", short: "Player", title: "Player surname", remoteField: "lastName" },
   { key: "position", short: "Position", title: "Primary position" },
-  ...scoutingRatingColumns.slice(0, 2), SCOUTING_PRICE, SCOUTING_SEASONS, ...scoutingRatingColumns.slice(2),
+  ...scoutingRatingColumns.slice(0, 2), SCOUTING_PRICE,
+  { key: "club", short: "Club", title: "Current club or contract status", sortable: false },
+  SCOUTING_SEASONS, ...scoutingRatingColumns.slice(2),
 ];
 let walletAddress = restoreWalletAddress();
 let chartObserver;
@@ -835,7 +837,7 @@ function scoutingColumns(field, market, agency) {
   const changes = gainFields.filter(({ key }) => key === "overall" || key === field).map(({ key, short, title }) => ({
     key: "change-" + key, short: "Δ " + short, title: title + " change", change: key,
   }));
-  const players = scoutingPlayerColumns.filter(column => market || column.key !== "price");
+  const players = scoutingPlayerColumns.filter(column => market || !["price", "club"].includes(column.key));
   const columns = agency ? players.flatMap(column => column.key === "seasons"
     ? [column, { key: "agency", short: "Agency", title: "Agency and total players", sortable: false }] : [column]) : players;
   return [...columns, ...changes];
@@ -876,6 +878,13 @@ function scoutingSeasonStatus(search, rows) {
     ${error ? '<button class="button" type="button" data-action="retry-scouting-seasons">Retry seasons</button>' : ""}</div>`;
 }
 
+function listingClub(person) {
+  if (person.club) return `<a class="inline-link" href="#/clubs/${person.club.id}">${esc(person.club.name)}</a>`;
+  if (person.retirement === 0) return "Retired";
+  if (person.hasActiveContract) return "Contracted";
+  return person.hasActiveContract === false ? "Free agent" : "—";
+}
+
 function scoutingTable(rows, search) {
   const { order, market, agency } = search;
   const columns = scoutingColumns(search.criteria.field, market, agency);
@@ -889,7 +898,8 @@ function scoutingTable(rows, search) {
             aria-label="Sort by ${column.title} across all results">${column.short}</button><span class="column-sort-indicator" aria-hidden="true"></span></th>`).join("")}</tr></thead>
       <tbody>${rows.map(({ person, changes, seasons, askingPrice, agencySize }) => `<tr><td>${playerName(person)}</td><td>${positions(person)}</td>
         <td class="stat-col">${showNumber(person.age)}</td><td class="stat-col">${playerOvr(person.overall)}</td>
-        ${market ? `<td class="stat-col number" id="scouting-price-${person.id}">${esc(priceFormat.format(askingPrice))}</td>` : ""}
+        ${market ? `<td class="stat-col number" id="scouting-price-${person.id}">${esc(priceFormat.format(askingPrice))}</td>
+          <td class="listing-club">${listingClub(person)}</td>` : ""}
         <td class="stat-col number" id="scouting-season-${person.id}">${seasons === undefined ? "…" : showNumber(seasons)}</td>
         ${agency ? `<td title="${esc(person.ownerWalletAddress)}">${esc(person.agentName || shortAddress(person.ownerWalletAddress))}
           <small class="name-meta">${showNumber(agencySize)} ${agencySize === 1 ? "player" : "players"}</small></td>` : ""}

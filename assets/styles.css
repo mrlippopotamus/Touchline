@@ -290,6 +290,7 @@ input::placeholder, textarea::placeholder { color: var(--soft); }
 .scouting-table :is(th, td):first-child { position: sticky; left: 0; z-index: 1; min-width: 150px; }
 .scouting-table tbody td:first-child { background: var(--panel); }
 .scouting-table tbody tr:hover td:first-child { background: var(--panel-hover); }
+.scouting-table .listing-club { min-width: 132px; max-width: 165px; white-space: normal; overflow-wrap: anywhere; }
 #scouting-results { scroll-margin-top: 12px; }
 
 .table-scroll { overflow-x: auto; }

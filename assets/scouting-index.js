@@ -101,7 +101,11 @@ export function indexBatch(expected, batch, criteria) {
           indexed.agencySize = agencySize;
           Object.assign(indexed.person, { agentName, ownerWalletAddress });
         }
-        if (Number.isFinite(askingPrice)) indexed.surname = (person.surname || name).normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
+        if (Number.isFinite(askingPrice)) {
+          indexed.surname = (person.surname || name).normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
+          indexed.person.club = person.club;
+          indexed.person.hasActiveContract = person.hasActiveContract;
+        }
         if (seasons !== undefined) {
           indexed.seasonsAsc = seasons ?? Infinity;
           indexed.seasonsDesc = seasons === null ? Infinity : -seasons;

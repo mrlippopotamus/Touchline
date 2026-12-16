@@ -108,6 +108,7 @@ export function toPlayer(raw) {
     attributes: Object.fromEntries(ATTRIBUTES.map(({ key }) => [key, number(meta[key])])),
     retirement: number(meta.retirementYears),
     club: raw.activeContract?.club ? toClub(raw.activeContract.club) : null,
+    hasActiveContract: Boolean(raw.activeContract),
     contractCreatedAt: dateValue(raw.activeContract?.createdDateTime),
   };
 }
