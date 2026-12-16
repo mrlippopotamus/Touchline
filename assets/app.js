@@ -1317,7 +1317,7 @@ function scoutStartingXI(rows) {
   const played = rows.filter(row => row.team?.lineup?.length);
   const latest = played[0];
   if (!latest) return "";
-  const { lineup, formation } = latest.team;
+  const { lineup, formation, overall } = latest.team;
   const starts = new Map();
   for (const row of played) {
     for (const id of new Set(row.team.lineup.map(person => person.id))) starts.set(id, (starts.get(id) ?? 0) + 1);
@@ -1331,7 +1331,10 @@ function scoutStartingXI(rows) {
     return `<span title="${esc(person.name)}" style="--pitch-x:${10 + slot.x * 80}%;--pitch-y:${7 + slot.y * 86}%">${person.index + 1}</span>`;
   }).join("");
   return `<section class="scout-section">${lineup.length === 11 ? "" : "<h4>Last recorded starters</h4>"}
-    <p class="heading-meta">${esc(formationLabel(formation))} · vs ${esc(latest.opponent)} · ${formatDate(latest.date)}</p>
+    <div class="scout-lineup-heading heading-meta">
+      <span>${esc(formationLabel(formation))} · vs ${esc(latest.opponent)} · ${formatDate(latest.date)}</span>
+      <span>Total XI OVR <strong class="number">${showNumber(overall)}</strong></span>
+    </div>
     <div class="scout-lineup">
       ${dots ? `<figure class="scout-pitch"><div aria-hidden="true">${dots}</div><figcaption>Kickoff positions</figcaption></figure>` : ""}
       <div class="table-scroll" id="opponent-starting-lineup" role="region" tabindex="0" aria-label="Opponent starting lineup">
@@ -1386,14 +1389,6 @@ function scoutPlanPlayers(plan, matchId) {
   return { highlights: best || plan.weaknesses.length ? highlights : "", comparison };
 }
 
-function scoutPlanLineup(lineup, matchId) {
-  if (!lineup?.count) return "";
-  return scoutDisclosure("scout-starters-" + matchId, "Suggested starters", `
-    <ul class="scout-plan-lineup">${lineup.starters.map(slot => `<li><span>${esc(slot.position)}</span>
-      ${slot.player ? `<a class="inline-link" href="#/players/${esc(slot.player.id)}">${esc(slot.player.name)}</a>
-        ${playerOvr(slot.player.overall, true)}` : "<span>Unfilled</span>"}</li>`).join("")}</ul>`);
-}
-
 function scoutMatchPlan(match, clubId, recentRows, meetingEntry, dependencies) {
   const squad = resource("club-roster:" + clubId, () => clubPlayers(clubId), clubMatchRefreshMs);
   const formations = resource("formation-positions", formationPositions);
@@ -1426,10 +1421,8 @@ function scoutMatchPlan(match, clubId, recentRows, meetingEntry, dependencies) {
         <td class="stat-col">${candidate.counts.matrix}</td><td class="stat-col">${candidate.counts.meetings}</td>
         <td class="stat-col">${candidate.counts.recent}</td><td class="stat-col">${showNumber(candidate.total)}</td>
         <td class="stat-col">${scoutXg(candidate.score)}</td></tr>`).join("")}</tbody></table></div>`) : "";
-  const method = plan.pick ? scoutDisclosure("scout-method-" + match.id, "How the formation is picked",
-    "<p>The xG score uses the Matrix’s starting XI OVR adjustment where ratings are available. It favours direct meetings and formations they use often, gives less weight to known older engines, and discounts small samples. Each linked PlayMFL match counts once. Starters come from your current squad’s listed positions.</p>") : "";
   const players = scoutPlanPlayers(plan, match.id);
-  const details = comparison + players.comparison + scoutPlanLineup(current, match.id) + method;
+  const details = comparison + players.comparison;
   return panel(`<div class="scout-plan-overview">
     <div><span>${plan.pick ? "Suggested formation" : "Squad fit"}</span>
       <strong>${current?.count ? esc(formationLabel(current.code)) : "—"}</strong>
