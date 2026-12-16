@@ -73,6 +73,8 @@ const playerRarityTiers = [
   { minimum: 0, name: "Common" },
 ];
 const progressionWindowLabel = `Last ${PROGRESSION_WINDOW_DAYS} days`;
+const progressionTablePeriods = [["ALL", "All time"], ...[7, 14, 30, PROGRESSION_WINDOW_DAYS, 90]
+  .map(days => [String(days), `Last ${days} days`])];
 const scoutingPeriods = [["24H", "Last 24 hours"], ["WEEK", "Last 7 days"], [PROGRESSION_WINDOW_INTERVAL, progressionWindowLabel], ["ALL", "All time"]];
 const scoutingDefaults = { position: "", interval: PROGRESSION_WINDOW_INTERVAL, field: "overall", minimum: "", seasonsMin: "", seasonsMax: "" };
 const agencySearchDefaults = { ...scoutingDefaults, ageMax: "20", seasonsMin: "0", seasonsMax: "1", agencySizeMin: "", agencySizeMax: "49" };
@@ -1020,19 +1022,40 @@ async function loadProgressionSources(rows, checkedAt) {
     const histories = await Promise.allSettled(batch.map(({ person }) => experienceHistory(person.id)));
     for (const [offset, history] of histories.entries()) {
       const { person, changes } = batch[offset];
-      if (history.status === "fulfilled") sources.set(person.id, recentProgressionSources(history.value, changes, checkedAt));
+      sources.set(person.id, recentProgressionSources(history.value ?? [], changes, checkedAt));
     }
   }
   return sources;
 }
 
-function progressionSourceList(gains, recorded = []) {
-  const sources = recorded.filter(source => source.reason);
-  const attributed = new Set(sources.flatMap(source => source.fields));
-  const unavailable = gains.filter(field => !attributed.has(field.key));
-  return `<ul class="progression-sources">${sources.map(source => `<li>
-    <strong>${esc(readable(source.reason))}</strong><span>${gains.filter(field => source.fields.includes(field.key)).map(field => field.short).join(", ")}</span>
-  </li>`).join("")}${unavailable.length ? `<li><strong>Source unavailable</strong><span>${unavailable.map(field => field.short).join(", ")}</span></li>` : ""}</ul>`;
+function recentGainTable(rows, label, showSource = false) {
+  return `<div class="table-scroll" role="region" tabindex="0" aria-label="${esc(label)}">
+    <table class="data-table progression-recent-table">
+      <thead><tr><th scope="col">Player</th><th scope="col">Gains</th>${showSource ? '<th scope="col">Source</th>' : ""}</tr></thead>
+      <tbody>${rows.map(({ person, gains, reason }) => `<tr><td>${playerName(person)}</td>
+        <td><div class="progression-gains">${gainFields.filter(({ key }) => getGain(gains, key) > 0)
+          .map(({ key, short }) => `<span class="delta number">+${showNumber(getGain(gains, key))} ${short}</span>`).join("")}</div></td>
+        ${showSource ? `<td>${esc(readable(reason) || "Source unavailable")}</td>` : ""}
+      </tr>`).join("")}</tbody>
+    </table></div>`;
+}
+
+function recentProgressionColumns(rows, paged) {
+  const column = (reason, activity, title) => {
+    const gains = rows.filter(row => row.reason === reason)
+      .sort((a, b) => getGain(b.gains, "overall") - getGain(a.gains, "overall") || sortByRating(a.person, b.person));
+    const id = `recent-${activity}-title`;
+    return `<section class="progression-recent-column" aria-labelledby="${id}">
+      <h3 id="${id}">${title}</h3>
+      ${gains.length ? recentGainTable(gains, title) : `<p class="progression-recent-empty">No recorded ${activity} gains${paged ? " on this page" : ""}.</p>`}
+    </section>`;
+  };
+  const other = rows.filter(row => row.reason !== "TRAINING" && row.reason !== "MATCH");
+  return `<div class="progression-recent-grid">
+    ${column("TRAINING", "training", "Last 24 Hrs Training")}
+    ${column("MATCH", "match", "Last 24 Hrs Matches")}
+  </div>${other.length ? `<details class="progression-recent-other"><summary>Other gains</summary>
+    ${recentGainTable(other, "Other gains in the last 24 hours", true)}</details>` : ""}`;
 }
 
 function recentProgressionPanel(address, players) {
@@ -1047,28 +1070,26 @@ function recentProgressionPanel(address, players) {
   if (error) body = loadError(error, "Recent progression couldn't be loaded");
   else if (players.status !== "ready" || summary.status !== "ready") body = loading("Loading progression for the last 24 hours");
   else {
-    rows = players.value.map(person => {
-      const changes = summary.value.changes[person.id];
-      return { person, changes, gains: gainFields.filter(field => getGain(changes, field.key) > 0) };
-    }).filter(row => row.gains.length);
+    rows = players.value.map(person => ({ person, changes: summary.value.changes[person.id] }))
+      .filter(({ changes }) => gainFields.some(field => getGain(changes, field.key) > 0));
     rows.sort((a, b) => getGain(b.changes, "overall") - getGain(a.changes, "overall") || sortByRating(a.person, b.person));
 
-    if (!rows.length) body = notice("No progression gains in the last 24 hours", "", { symbol: "show_chart" });
+    if (!rows.length) body = recentProgressionColumns([], false);
     else {
       const page = Math.min(filterFor(scope).page, Math.ceil(rows.length / pageSize) - 1);
       filterFor(scope).page = page;
       const visible = rows.slice(page * pageSize, (page + 1) * pageSize);
       const key = visible.map(row => row.person.id).join(",");
       sources = resource(key, () => loadProgressionSources(visible, summary.loadedAt), Infinity, summary.value.sourcePages);
-      body = `<div class="table-scroll" tabindex="0" aria-label="Player gains in the last 24 hours">
-        <table class="data-table progression-recent-table">
-          <caption class="visually-hidden">Positive rating changes in the last 24 hours and their sources</caption>
-          <thead><tr><th scope="col">Player</th><th scope="col">Gains</th><th scope="col">Source</th></tr></thead>
-          <tbody>${visible.map(({ person, changes, gains }) => `<tr><td>${playerName(person)}</td>
-            <td><div class="progression-gains">${gains.map(field => `<span class="delta number">+${showNumber(getGain(changes, field.key))} ${field.short}</span>`).join("")}</div></td>
-            <td>${sources.status === "loading" ? '<span class="muted">Checking source…</span>' : progressionSourceList(gains, sources.value?.get(person.id))}</td>
-          </tr>`).join("")}</tbody>
-        </table></div>${pagination(rows.length, page, scope)}`;
+      if (sources.status === "loading") body = loading("Checking training and match gains", 2);
+      else {
+        const gains = visible.flatMap(({ person, changes }) => {
+          const recorded = sources.value?.get(person.id) ?? recentProgressionSources([], changes, summary.loadedAt);
+          return recorded.map(source => ({ person, ...source }));
+        });
+        body = recentProgressionColumns(gains, rows.length > pageSize);
+      }
+      body += pagination(rows.length, page, scope);
     }
   }
   const checking = summary.status === "loading" || sources?.status === "loading";
@@ -1080,28 +1101,69 @@ function recentProgressionPanel(address, players) {
   </section>`;
 }
 
+function playerProgressionPanel(players, entry, state, period) {
+  const scope = "progression";
+  const periodLabel = progressionTablePeriods.find(([value]) => value === period)[1];
+  const filtered = players.filter(person => matchesSearch(person, state.query));
+  let body;
+  if (entry.status === "error") body = loadError(entry, "Player progression couldn't be loaded");
+  else if (entry.status === "loading") body = loading("Loading player gains");
+  else if (!filtered.length) body = notice("No matching players", "Try another player name or ID.", { symbol: "search" });
+  else {
+    const rows = filtered.map(person => ({ person, changes: entry.value[person.id] }));
+    rows.sort((a, b) => (getGain(b.changes, state.field) ?? -Infinity) - (getGain(a.changes, state.field) ?? -Infinity) || sortByRating(a.person, b.person));
+    state.page = Math.min(state.page, Math.ceil(rows.length / pageSize) - 1);
+    const visible = rows.slice(state.page * pageSize, (state.page + 1) * pageSize);
+    const activeField = gainFields.find(field => field.key === state.field);
+    const columns = gainFields.filter(field => field.key !== state.field);
+    body = `<div class="table-scroll" tabindex="0" aria-label="Player attribute gains">
+      <table class="data-table">
+        <caption class="visually-hidden">Player attribute gains · ${periodLabel}</caption>
+        <thead><tr><th scope="col">Player</th><th class="stat-col" scope="col">OVR</th>
+          <th scope="col" class="stat-col">Δ ${activeField.short}</th>
+          ${columns.map(field => `<th scope="col" class="stat-col desktop-col" title="${field.title} change">Δ ${field.short}</th>`).join("")}
+        </tr></thead>
+        <tbody>${visible.map(({ person, changes }) => `<tr><td>${playerName(person)}</td><td class="stat-col">${playerOvr(person.overall)}</td>
+          <td class="stat-col">${showGain(getGain(changes, state.field))}</td>
+          ${columns.map(({ key }) => `<td class="stat-col desktop-col">${showGain(getGain(changes, key))}</td>`).join("")}
+        </tr>`).join("")}</tbody>
+      </table></div>${pagination(rows.length, state.page, scope)}`;
+  }
+  return `<section class="panel" aria-label="Player progression">
+    <div class="panel-heading"><div><h2>Player progression</h2><p role="status" class="heading-meta">${showNumber(filtered.length)} ${filtered.length === 1 ? "player" : "players"}</p></div>
+      <div class="filters">
+        ${selectBox("progression-period", "Player progression period", progressionTablePeriods, period, scope, "period")}
+        ${searchBox("progression-search", scope, "Search player or ID", state.query)}
+      </div>
+    </div>${body}
+  </section>`;
+}
+
 function renderProgression() {
   const hero = pageHero("Progression", "Track recent and all-time attribute gains across the wallet’s players.");
   const address = walletAddress;
   if (!address) return hero;
   const roster = resource("wallet-players:" + address, () => walletPlayers(address), agencyRefreshMs);
   const players = { ...roster, value: roster.value?.filter(person => person.retirement !== 0) };
-  const progression = resource("wallet-progression:" + address, () => walletProgression(address), agencyRefreshMs);
+  const progressionKey = "wallet-progression:" + address;
+  const progression = resource(progressionKey, () => walletProgression(address), agencyRefreshMs);
   const overview = hero + recentProgressionPanel(address, players);
-  const error = [players, progression].find(entry => entry.status === "error");
-  if (error) return overview + `<section class="panel section-gap">${loadError(error, "All-time progression couldn't be loaded")}</section>`;
-  if (players.status === "loading" || progression.status === "loading") return overview + `<section class="panel section-gap">${loading("Loading all-time MFL progression")}</section>`;
+  if (players.status === "error") return overview + `<section class="panel section-gap">${loadError(players, "Player progression couldn't be loaded")}</section>`;
+  if (players.status === "loading") return overview + `<section class="panel section-gap">${loading("Loading players")}</section>`;
   if (!players.value.length) return overview + `<section class="panel section-gap">${notice("No active players found", "Choose a wallet with active players to view progression.", { symbol: "groups" })}</section>`;
-  const rows = players.value.map(person => ({ person, changes: progression.value[person.id] }));
   const state = filterFor("progression");
+  const period = state.period ?? "ALL";
+  const selected = period === "ALL" ? progression : resource(`${progressionKey}:${period}`, () => walletProgression(address, Number(period)), agencyRefreshMs);
+  const table = playerProgressionPanel(players.value, selected, state, period);
+  if (progression.status !== "ready") {
+    if (selected === progression) return overview + table;
+    const status = progression.status === "error" ? loadError(progression, "All-time progression couldn't be loaded") : loading("Loading all-time MFL progression");
+    return overview + `<section class="panel section-gap">${status}</section>` + table;
+  }
+  const rows = players.value.map(person => ({ person, changes: progression.value[person.id] }));
   const allGains = rows.map(row => getGain(row.changes, "overall")).filter(value => value !== null);
   const average = allGains.length ? Number((allGains.reduce((sum, value) => sum + value, 0) / allGains.length).toFixed(1)) : null;
   const best = allGains.length ? Math.max(...allGains) : null;
-  const filtered = rows.filter(row => matchesSearch(row.person, state.query));
-  filtered.sort((a, b) => (getGain(b.changes, state.field) ?? -Infinity) - (getGain(a.changes, state.field) ?? -Infinity) || sortByRating(a.person, b.person));
-  state.page = Math.min(state.page, Math.max(0, Math.ceil(filtered.length / pageSize) - 1));
-  const visible = filtered.slice(state.page * pageSize, (state.page + 1) * pageSize);
-  const columns = [...gainFields.filter(field => field.key !== state.field)];
   const activeField = gainFields.find(field => field.key === state.field);
   return overview + `<div class="metric-grid" aria-label="Progression summary">
     ${metric("Players with OVR gains", showNumber(allGains.filter(value => value > 0).length), "trending_up")}
@@ -1112,25 +1174,7 @@ function renderProgression() {
     <div class="panel-heading"><div><h2>Top gains</h2><p class="heading-meta">All-time ${activeField.title.toLowerCase()} gains</p></div>
       ${selectBox("gain-field", "Attribute to compare", gainFields.map(field => [field.key, field.title]), state.field, "progression", "field")}
     </div>${gainBars(rows, state.field)}
-  </section>
-  <section class="panel" aria-label="Player progression">
-    <div class="panel-heading"><div><h2>Player progression</h2><p role="status" class="heading-meta">${showNumber(filtered.length)} ${filtered.length === 1 ? "player" : "players"}</p></div>
-      ${searchBox("progression-search", "progression", "Search player or ID", state.query)}
-    </div>
-    ${visible.length ? `<div class="table-scroll" tabindex="0" aria-label="Player attribute gains">
-      <table class="data-table">
-        <caption class="visually-hidden">All-time player attribute gains</caption>
-        <thead><tr><th scope="col">Player</th><th class="stat-col" scope="col">OVR</th>
-          <th scope="col" class="stat-col">Δ ${activeField.short}</th>
-          ${columns.map(field => `<th scope="col" class="stat-col desktop-col" title="${field.title} change">Δ ${field.short}</th>`).join("")}
-        </tr></thead>
-        <tbody>${visible.map(({ person, changes }) => `<tr><td>${playerName(person)}</td><td class="stat-col">${playerOvr(person.overall)}</td>
-          <td class="stat-col">${showGain(getGain(changes, state.field))}</td>
-          ${columns.map(({ key }) => `<td class="stat-col desktop-col">${showGain(getGain(changes, key))}</td>`).join("")}
-        </tr>`).join("")}</tbody>
-      </table></div>${pagination(filtered.length, state.page, "progression")}` :
-      notice("No matching players", "Try another player name or ID.", { symbol: "search" })}
-  </section>`;
+  </section>${table}`;
 }
 
 function breadcrumb(label, destination, current, switcher = "") {
@@ -2406,7 +2450,10 @@ document.addEventListener("click", event => {
     case "retry":
       if (button.dataset.key === "recent-progression:" + walletAddress) {
         resources.delete("wallet-players:" + walletAddress);
-        resources.delete("wallet-progression:" + walletAddress);
+        const progressionKey = "wallet-progression:" + walletAddress;
+        for (const key of resources.keys()) {
+          if (key === progressionKey || key.startsWith(progressionKey + ":")) resources.delete(key);
+        }
       }
       resources.delete(button.dataset.key);
       render();

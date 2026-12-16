@@ -216,12 +216,16 @@ function scoutingGet(path, params, signal) {
   return request;
 }
 
+function progressionRange(interval) {
+  const days = interval === PROGRESSION_WINDOW_INTERVAL ? PROGRESSION_WINDOW_DAYS : interval;
+  return Number.isInteger(days) && days > 0
+    ? { minDate: Date.now() - days * dayMs }
+    : { interval };
+}
+
 export async function playerProgressions(ids, interval, signal, paced = false) {
   const read = paced ? scoutingGet : get;
-  const period = interval === PROGRESSION_WINDOW_INTERVAL
-    ? { minDate: Date.now() - PROGRESSION_WINDOW_DAYS * dayMs }
-    : { interval };
-  const progressions = await read("/players/progressions", { playersIds: ids.join(","), ...period }, signal);
+  const progressions = await read("/players/progressions", { playersIds: ids.join(","), ...progressionRange(interval) }, signal);
   if (!progressions || typeof progressions !== "object" || Array.isArray(progressions)) {
     throw new Error("MFL returned an incomplete progression batch. Try again.");
   }
@@ -1041,8 +1045,9 @@ export async function matchEngineVersion(id) {
 }
 
 export async function walletProgression(address, interval = "ALL") {
-  const data = await get("/players/progressions", { ownerWalletAddress: address, interval });
-  if (data === null && interval === "24H") return {};
+  const period = progressionRange(interval);
+  const data = await get("/players/progressions", { ownerWalletAddress: address, ...period });
+  if (data === null && (interval === "24H" || period.minDate !== undefined)) return {};
   if (!data || Array.isArray(data) || typeof data !== "object") throw new Error("MFL returned an incomplete progression summary.");
   return data;
 }
@@ -1145,12 +1150,20 @@ function* positiveRatingChanges(events, start, end) {
 
 export function recentProgressionSources(events, changes, checkedAt) {
   const sources = new Map();
-  for (const { reason, field } of positiveRatingChanges(events, checkedAt - dayMs, checkedAt)) {
-    if (!(number(changes[field]) > 0)) continue;
-    if (!sources.has(reason)) sources.set(reason, new Set());
-    sources.get(reason).add(field);
+  const unassigned = new Map(progressionFields.map(field => [field, number(changes?.[field])]).filter(([, gain]) => gain > 0));
+  for (const { reason, field, gain } of positiveRatingChanges(events, checkedAt - dayMs, checkedAt)) {
+    if (!unassigned.has(field)) continue;
+    if (!sources.has(reason)) sources.set(reason, {});
+    const gains = sources.get(reason);
+    gains[field] = (gains[field] ?? 0) + gain;
+    unassigned.set(field, unassigned.get(field) - gain);
   }
-  return [...sources].map(([reason, fields]) => ({ reason, fields: [...fields] }));
+  const unavailable = sources.get("") ?? {};
+  for (const [field, gain] of unassigned) {
+    if (gain > 0) unavailable[field] = (unavailable[field] ?? 0) + gain;
+  }
+  if (Object.keys(unavailable).length) sources.set("", unavailable);
+  return [...sources].map(([reason, gains]) => ({ reason, gains }));
 }
 
 export function clubPlayerGains(events, contractCreatedAt, days, checkedAt, source) {

@@ -599,16 +599,19 @@ input::placeholder, textarea::placeholder { color: var(--soft); }
 .bar-fill { display: block; width: var(--bar-width); height: 100%; border-radius: inherit; background: linear-gradient(90deg, #78a946, var(--lime)); }
 .bar-value { text-align: right; font-variant-numeric: tabular-nums; }
 
+.progression-recent-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); border-top: 1px solid var(--line); }
+.progression-recent-column { min-width: 0; }
+.progression-recent-column + .progression-recent-column { border-inline-start: 1px solid var(--line); }
+.progression-recent-column h3 { padding: 11px 19px; font-size: .97rem; }
+.progression-recent-empty { padding: 10px 19px 17px; color: var(--muted); font-size: .875rem; }
 .progression-recent-table { table-layout: fixed; }
-.progression-recent-table th:first-child { width: 40%; }
-.progression-recent-table th:nth-child(2) { width: 26%; }
+.progression-recent-column .progression-recent-table th:first-child { width: 54%; }
 .progression-recent-table tbody td { white-space: normal; vertical-align: middle; overflow-wrap: anywhere; }
 .progression-recent-table .player-name > span:last-child { min-width: 0; overflow-wrap: anywhere; }
 .progression-gains { display: flex; flex-wrap: wrap; gap: 4px 10px; }
 .progression-gains span { white-space: nowrap; }
-.progression-sources { margin: 0; padding: 0; list-style: none; display: grid; gap: 5px; }
-.progression-sources li { display: flex; align-items: baseline; flex-wrap: wrap; gap: 1px 8px; }
-.progression-sources span { color: var(--muted); font-size: .875rem; }
+.progression-recent-other { border-top: 1px solid var(--line); }
+.progression-recent-other summary { padding: 11px 19px; color: var(--lime-text); cursor: pointer; font-size: .875rem; font-weight: 650; }
 
 .breadcrumbs { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: .88rem; margin-bottom: 12px; }
 .breadcrumbs .icon { font-size: 1rem; color: var(--soft); }
@@ -794,6 +797,9 @@ input::placeholder, textarea::placeholder { color: var(--soft); }
   .match-summary div { padding: 6px 7px; }
   .match-summary span { font-size: .74rem; }
   .timeline { padding: 10px 12px; }
+  .progression-recent-grid { grid-template-columns: minmax(0, 1fr); }
+  .progression-recent-column + .progression-recent-column { border-inline-start: 0; border-top: 1px solid var(--line); }
+  .progression-recent-column h3, .progression-recent-empty, .progression-recent-other summary { padding-inline: 12px; }
 }
 @media (max-width: 490px) {
   .main-nav > a :is(.icon, .nav-price-symbol), .nav-dropdown > a .icon { display: none; }
