@@ -54,7 +54,7 @@ const playerListColumns = [
   { key: "position", short: "Position", title: "Primary position", sorts: [["ascending", "Position A–Z"], ["descending", "Position Z–A"]] },
   { key: "age", short: "Age", title: "Age", numeric: true, sorts: [["ascending", "Youngest"], ["descending", "Oldest"]] },
   { key: "overall", short: "OVR", title: "OVR", numeric: true, sorts: [["descending", "Highest OVR"], ["ascending", "Lowest OVR"]] },
-  ...playerListAttributes.map(field => ({ ...field, numeric: true, attribute: true,
+  ...playerListAttributes.map(field => ({ ...field, numeric: true,
     sorts: [["descending", `Highest ${field.short}`], ["ascending", `Lowest ${field.short}`]],
   })),
 ];
@@ -207,74 +207,74 @@ function showGain(value) {
   return `<span class="${value > 0 ? "delta" : value < 0 ? "negative" : ""}">${value > 0 ? "+" : ""}${showNumber(value)}</span>`;
 }
 
-function walletPill() {
-  if (!walletAddress) return "";
-  return `<span class="wallet-pill">${icon("account_balance_wallet")}Wallet address<span class="wallet-id" title="${esc(walletAddress)}">${shortAddress(walletAddress)}</span></span>`;
-}
-
-function walletStrip() {
-  if (!walletAddress) return `<div class="wallet-strip">
-    <button class="button primary" type="button" data-action="wallet">View wallet</button>
-  </div>`;
-  return `<div class="wallet-strip">
-    ${walletPill()}
-    <button class="text-button hero-link" type="button" data-action="wallet">Change wallet</button>
-  </div>`;
-}
-
 function pageHero(title, description, showWallet = true) {
-  return `<section class="hero"><div class="hero-content"><h1>${title}</h1><p>${description}</p>${showWallet ? walletStrip() : ""}</div></section>`;
+  const needsWallet = showWallet && !walletAddress;
+  const action = needsWallet
+    ? `<button class="button primary" type="button" data-action="wallet">${icon("account_balance_wallet")}View wallet</button>`
+    : "";
+  return `<section class="hero${needsWallet ? " welcome-hero" : ""}">
+    <div class="hero-content"><h1>${title}</h1><p>${description}</p>${action}</div>
+  </section>`;
 }
 
 function homeToolLink(title, description, href, mark) {
   return `<a class="home-tool-link" href="${href}">
     <span class="home-tool-mark" aria-hidden="true">${mark}</span>
     <span class="home-tool-copy"><strong>${title}</strong><span>${description}</span></span>
-    ${icon("chevron_right")}
   </a>`;
 }
 
 function agencyTiles() {
-  return `${homeToolLink("Players", "Ratings, career history and match stats.", "#/players", icon("groups"))}
-    ${homeToolLink("Clubs", "Owned and staff clubs, fixtures and opponent scouting.", "#/clubs", icon("shield"))}
-    ${homeToolLink("Progression", "Rating gains from matches, training and more.", "#/progression", icon("show_chart"))}`;
+  return [
+    ["players", "Players", "Player ratings, attributes and career stats."],
+    ["clubs", "Clubs", "Squads, fixtures and opponent scouting."],
+    ["progression", "Progression", "Rating gains from training and matches."],
+  ].map(([route, title, description]) => `<a class="agency-tool tool-${route}" href="#/${route}">
+    <span class="home-tool-copy"><strong>${title}</strong><span>${description}</span></span>
+    <span class="tool-art" aria-hidden="true"></span>
+  </a>`).join("");
 }
 
 function renderAgency() {
-  return pageHero("Agency", "Explore your wallet’s players, clubs and progression.") +
+  return pageHero("Agency", "Explore the players and clubs in your wallet.") +
     `<section class="home-wallet-grid section-gap" aria-label="Agency tools">${agencyTiles()}</section>`;
 }
 
 function renderHome() {
   const actions = walletAddress
-    ? `<a class="button primary" href="#/agency">Open Agency</a>
-       <a class="button" href="#/clubs">View wallet clubs</a>`
-    : '<button id="home-wallet-button" class="button primary" type="button" data-action="wallet">View wallet</button>';
+    ? `<a class="button primary" href="#/agency">${icon("groups")}Open Agency</a>
+       <a class="button" href="#/clubs">View clubs</a>`
+    : `<button id="home-wallet-button" class="button primary" type="button" data-action="wallet">${icon("account_balance_wallet")}View wallet</button>
+       <a class="button" href="#/database">${icon("search")}Browse database</a>`;
   return `<section class="hero home-hero" aria-labelledby="home-title">
     <div class="hero-content">
-      <h1 id="home-title">Your PlayMFL dashboard</h1>
-      <p>Explore your wallet’s players and clubs, scout upcoming opponents and compare match results.</p>
+      <h1 id="home-title">Your <span>PlayMFL</span> dashboard</h1>
+      <p>Track your players, scout opponents and analyse match results across your clubs.</p>
       <div class="home-actions">${actions}</div>
     </div>
   </section>
   <section class="home-section" aria-labelledby="home-wallet-title">
     <div class="home-section-heading">
-      <h2 id="home-wallet-title">Wallet tools</h2>
-      ${walletPill()}
+      <h2 id="home-wallet-title">Agency</h2>
+      <a class="text-button" href="#/agency">View agency</a>
     </div>
     <div class="home-wallet-grid">${agencyTiles()}</div>
   </section>
   <section class="home-section" aria-labelledby="home-explore-title">
-    <div class="home-section-heading"><h2 id="home-explore-title">Explore PlayMFL</h2></div>
+    <div class="home-section-heading"><h2 id="home-explore-title">Explore</h2></div>
     <div class="home-explore-grid">
       <div class="home-explore-links">
-        ${homeToolLink("Database", "Find players by position, ratings and progression.", "#/database", icon("search"))}
-        ${homeToolLink("Arena", "Your current squad, ladder rank and match record.", "#/arena", icon("emoji_events"))}
-        ${homeToolLink("Results", "Review matches and compare formations by engine version.", "./results/#matches", icon("sports_soccer"))}
+        ${homeToolLink("Database", "Find players by position, rating and progression.", "#/database", icon("search"))}
+        ${homeToolLink("Arena", "See your squad, ladder rank and match record.", "#/arena", icon("emoji_events"))}
+        ${homeToolLink("Results", "Review matches and compare formations.", "./results/#matches", icon("sports_soccer"))}
       </div>
       <section class="home-prices" aria-label="Listing price lookup">
-        ${homeToolLink("Marketplace", "Latest player listings and previous asking prices.", "#/marketplace", "$")}
+        ${homeToolLink("Marketplace", "Check current and previous asking prices.", "#/marketplace", "$")}
         ${priceLookupForm("", "Check prices")}
+        <div class="market-shortcuts">
+          <a href="#/marketplace/latest" class="text-button">Latest listings</a>
+          <a href="#/marketplace/listings" class="text-button">Player listings</a>
+        </div>
       </section>
     </div>
   </section>`;
@@ -404,7 +404,6 @@ function playerList(players, scope, title, emptyMessage, { sortableColumns = fal
   });
   state.page = Math.min(state.page, Math.max(0, Math.ceil(sorted.length / size) - 1));
   const visible = sorted.slice(state.page * size, (state.page + 1) * size);
-  const attributeClass = sortableColumns ? "stat-col" : "stat-col desktop-col";
   return `<section class="panel" aria-label="${esc(title)}">
     <div class="panel-heading">
       <div><h2>${esc(title)}</h2><p class="heading-meta" role="status">${showNumber(sorted.length)} ${sorted.length === 1 ? "player" : "players"}</p>
@@ -415,11 +414,11 @@ function playerList(players, scope, title, emptyMessage, { sortableColumns = fal
         ${selectBox("players-sort", "Sort players", sortableColumns ? squadSortOptions : playerSortOptions, state.sort, scope, "sort")}
       </div>` : ""}
     </div>
-    ${visible.length ? `<div class="table-scroll${sortableColumns ? " club-squad-scroll" : ""}" tabindex="0" aria-label="Player list">
+    ${visible.length ? `<div class="table-scroll player-scroll${sortableColumns ? " club-squad-scroll" : ""}" tabindex="0" aria-label="Player list">
       <table class="data-table${sortableColumns ? " club-squad-table" : ""}">
         <caption class="visually-hidden">${esc(title)}</caption>
-        <thead><tr>${columns.map(({ key, short, title, numeric, attribute }) => {
-          const cssClass = numeric ? ` class="${attribute ? attributeClass : "stat-col"}"` : "";
+        <thead><tr>${columns.map(({ key, short, title, numeric }) => {
+          const cssClass = numeric ? ' class="stat-col"' : "";
           const sort = sortableColumns && key === sortField ? ` aria-sort="${direction}"` : "";
           const heading = sortableColumns ? `<button id="squad-sort-${key}" class="column-sort-button" type="button" data-action="sort-squad"
             data-scope="${scope}" data-field="${key}" aria-label="Sort by ${title}">${short}</button>
@@ -429,7 +428,7 @@ function playerList(players, scope, title, emptyMessage, { sortableColumns = fal
         <tbody>${visible.map(person => `<tr>
           <td>${playerName(person)}</td><td>${positions(person)}</td><td class="stat-col">${showNumber(person.age)}</td><td class="stat-col">${playerOvr(person.overall)}</td>
           ${sortableColumns ? trainingXpCell(person, training) : ""}
-          ${playerListAttributes.map(({ key }) => `<td class="${attributeClass} attribute-number">${showNumber(person.attributes[key])}</td>`).join("")}
+          ${playerListAttributes.map(({ key }) => `<td class="stat-col attribute-number">${showNumber(person.attributes[key])}</td>`).join("")}
         </tr>`).join("")}</tbody>
       </table></div>
       ${pagination(sorted.length, state.page, scope, size)}`
@@ -607,7 +606,7 @@ function renderArena() {
   const tierNames = profile ? resource("arena-tier-names", arenaTierNames, 60 * 60 * 1000).value ?? {} : {};
   const tier = tierNames[profile?.ladder.tier] || readable(profile?.ladder.tier);
   const hero = team ? `<section class="hero profile-hero profile-club has-portrait">
-    <div class="hero-content"><h1>${esc(team.name)}</h1><p>${["Arena", tier].filter(Boolean).map(esc).join(" · ")}</p>${walletStrip()}</div>
+    <div class="hero-content"><h1>${esc(team.name)}</h1><p>${["Arena", tier].filter(Boolean).map(esc).join(" · ")}</p></div>
     <div class="profile-picture">${clubMark(team)}</div>
   </section>` : pageHero("Arena", tier ? esc(tier) : description);
   const errors = [[manager, "Arena stats couldn't be loaded"], [clubs, "Arena club couldn't be loaded"]]
@@ -813,7 +812,7 @@ function scoutingSelect(draft, name, label, options) {
     ${icon("expand_more")}</span></label>`;
 }
 
-function scoutingFilters({ draft, title, market, agency, filterError }) {
+function scoutingFilters({ draft, title, market, agency, filterError, showAttributes }) {
   const range = column => scoutingRange(draft, column);
   return `<form class="panel scouting-filters section-gap" id="scouting-filters" aria-label="${title} filters">
     <div class="scouting-filter-grid">
@@ -826,7 +825,10 @@ function scoutingFilters({ draft, title, market, agency, filterError }) {
       ${scoutingSelect(draft, "field", "Progression attribute", gainFields.map(({ key, short, title }) => [key, key === "overall" ? short : title]))}
       <label class="scouting-field"><span>Minimum gain</span>${scoutingNumber(draft, "minimum", "Minimum rating points gained", "Any")}</label>
     </div>
-    ${agency ? "" : `<div class="scouting-filter-grid scouting-attribute-grid">${ATTRIBUTES.map(range).join("")}</div>`}
+    ${agency ? "" : `<details class="attribute-filters"${showAttributes ? " open" : ""}>
+      <summary id="attribute-filter-toggle">Attribute filters${icon("expand_more")}</summary>
+      <div class="scouting-filter-grid scouting-attribute-grid">${ATTRIBUTES.map(range).join("")}</div>
+    </details>`}
     ${filterError ? `<p class="form-error" role="alert">${esc(filterError)}</p>` : ""}
     <div class="scouting-actions">
       <button id="scouting-apply" class="button primary" type="submit">Apply filters</button>
@@ -1116,16 +1118,16 @@ function playerProgressionPanel(players, entry, state, period) {
     const visible = rows.slice(state.page * pageSize, (state.page + 1) * pageSize);
     const activeField = gainFields.find(field => field.key === state.field);
     const columns = gainFields.filter(field => field.key !== state.field);
-    body = `<div class="table-scroll" tabindex="0" aria-label="Player attribute gains">
+    body = `<div class="table-scroll player-scroll" tabindex="0" aria-label="Player attribute gains">
       <table class="data-table">
         <caption class="visually-hidden">Player attribute gains · ${periodLabel}</caption>
         <thead><tr><th scope="col">Player</th><th class="stat-col" scope="col">OVR</th>
           <th scope="col" class="stat-col">Δ ${activeField.short}</th>
-          ${columns.map(field => `<th scope="col" class="stat-col desktop-col" title="${field.title} change">Δ ${field.short}</th>`).join("")}
+          ${columns.map(field => `<th scope="col" class="stat-col" title="${field.title} change">Δ ${field.short}</th>`).join("")}
         </tr></thead>
         <tbody>${visible.map(({ person, changes }) => `<tr><td>${playerName(person)}</td><td class="stat-col">${playerOvr(person.overall)}</td>
           <td class="stat-col">${showGain(getGain(changes, state.field))}</td>
-          ${columns.map(({ key }) => `<td class="stat-col desktop-col">${showGain(getGain(changes, key))}</td>`).join("")}
+          ${columns.map(({ key }) => `<td class="stat-col">${showGain(getGain(changes, key))}</td>`).join("")}
         </tr>`).join("")}</tbody>
       </table></div>${pagination(rows.length, state.page, scope)}`;
   }
@@ -1997,7 +1999,7 @@ function priceLookupForm(id, label = "Search") {
     <label for="price-player-id">Player ID</label>
     <div class="wallet-form-row">
       <input id="price-player-id" name="playerId" type="text" inputmode="numeric" autocomplete="off" spellcheck="false"
-        placeholder="e.g. 270779" value="${esc(priceLookup.draft ?? id)}" aria-describedby="price-lookup-error"${priceLookup.error ? ' aria-invalid="true"' : ""}>
+        placeholder="Enter player ID" value="${esc(priceLookup.draft ?? id)}" aria-describedby="price-lookup-error"${priceLookup.error ? ' aria-invalid="true"' : ""}>
       <button class="button primary" type="submit">${label}</button>
     </div>
     <p class="form-error" id="price-lookup-error" role="alert"${priceLookup.error ? "" : " hidden"}>${esc(priceLookup.error)}</p>
@@ -2270,11 +2272,15 @@ function render(preserveFocus = false) {
   const selection = focusId && active instanceof HTMLInputElement ? [active.selectionStart, active.selectionEnd] : null;
   const openTimeline = main.querySelector(".timeline")?.open;
   const openScoutDetails = preserveFocus ? [...main.querySelectorAll(".scout-detail[open]")].map(detail => detail.id) : [];
-  const scrollSelector = ".scouting-table-scroll, .marketplace-scroll, .arena-squad-scroll, .club-squad-scroll, " +
+  const scrollSelector = ".scouting-table-scroll, .marketplace-scroll, .arena-squad-scroll, .player-scroll, " +
     "#opponent-recent-matches, #head-to-head-matches, #opponent-starting-lineup";
   const previousScroller = preserveFocus ? main.querySelector(scrollSelector) : null;
   const tableScroll = previousScroller?.scrollLeft;
   const page = getRoute();
+  const walletButton = document.getElementById("wallet-button");
+  walletButton.lastElementChild.textContent = walletAddress ? shortAddress(walletAddress) : "View wallet";
+  walletButton.title = walletAddress ? "Change wallet · " + walletAddress : "View wallet";
+  walletButton.setAttribute("aria-label", walletButton.title);
   if (page.section !== "marketplace" || page.view !== "latest") stopMarketplaceHistory();
   for (const link of document.querySelectorAll("[data-nav]")) {
     if (link.dataset.nav === page.section) link.setAttribute("aria-current", "page");
@@ -2321,6 +2327,17 @@ function render(preserveFocus = false) {
     }
   }
 }
+
+main.addEventListener("invalid", event => {
+  const attributes = event.target.closest(".attribute-filters");
+  if (attributes) attributes.open = true;
+}, true);
+
+main.addEventListener("toggle", event => {
+  if (!event.target.matches(".attribute-filters") || !main.contains(event.target)) return;
+  const view = activeScoutingView();
+  if (view) view.showAttributes = event.target.open;
+}, true);
 
 function changeFilter(event) {
   if (event.target.id === "club-switcher") {
@@ -2610,6 +2627,7 @@ main.addEventListener("submit", event => {
     return min !== null && max !== null && min > max;
   });
   if (invalid) {
+    if (ATTRIBUTES.some(field => field.key === invalid.key)) scouting.showAttributes = true;
     const label = invalid.key === "overall" ? invalid.title : invalid.title.toLowerCase();
     scouting.filterError = `Minimum ${label} must be at or below maximum ${label}.`;
   } else {
