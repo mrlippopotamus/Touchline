@@ -6,12 +6,11 @@
   function applyTheme(value) {
     const light = value === "light";
     root.dataset.theme = light ? "light" : "dark";
-    document.querySelector('meta[name="theme-color"]')?.setAttribute("content", light ? "#f2f6ef" : "#0d110e");
+    document.querySelector('meta[name="theme-color"]')?.setAttribute("content", light ? "#f4f6f8" : "#0c0f11");
     if (toggle) {
       const label = light ? "Use dark theme" : "Use light theme";
       toggle.setAttribute("aria-label", label);
       toggle.title = label;
-      toggle.firstElementChild.textContent = light ? "☾" : "☀︎";
     }
     document.dispatchEvent(new Event("touchline-themechange"));
   }

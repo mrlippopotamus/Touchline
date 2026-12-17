@@ -20,9 +20,14 @@
         <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>
         <span>Touchline<small>MFL Tools</small></span>
       </a>
-      <nav class="main-nav" aria-label="Main navigation">
+      <button type="button" id="menu-toggle" class="icon-button" aria-label="Main menu" aria-expanded="false" aria-controls="main-menu">
+        <svg class="menu-lines" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h18M3 12h18M3 19h18"/></svg>
+        <span class="icon" aria-hidden="true">close</span>
+      </button>
+      <nav class="main-nav" id="main-menu" aria-label="Main navigation">
+        <a href="../../#/home">Home</a>
         <div class="nav-dropdown">
-          <a href="../../#/agency" data-nav="agency"><span class="icon" aria-hidden="true">groups</span>Agency</a>
+          <a href="../../#/agency" data-nav="agency">Agency</a>
           <button class="nav-dropdown-toggle" type="button" aria-label="Agency sections" aria-expanded="false" aria-controls="agency-menu">
             <span class="icon" aria-hidden="true">expand_more</span>
           </button>
@@ -32,9 +37,9 @@
             <li><a href="../../#/progression" data-nav="progression"><span class="icon" aria-hidden="true">show_chart</span>Progression</a></li>
           </ul>
         </div>
-        <a href="../../#/arena" data-nav="arena"><span class="icon" aria-hidden="true">emoji_events</span>Arena</a>
+        <a href="../../#/arena" data-nav="arena">Arena</a>
         <div class="nav-dropdown">
-          <a href="../../#/database" data-nav="database"><span class="icon" aria-hidden="true">search</span>Database</a>
+          <a href="../../#/database" data-nav="database">Database</a>
           <button class="nav-dropdown-toggle" type="button" aria-label="Database sections" aria-expanded="false" aria-controls="database-menu">
             <span class="icon" aria-hidden="true">expand_more</span>
           </button>
@@ -43,12 +48,13 @@
             <li><a href="../../#/database/agency-search" data-nav="agency-search"><span class="icon" aria-hidden="true">groups</span>Agency Search</a></li>
           </ul>
         </div>
-        <a href="../../#/marketplace" data-nav="marketplace"><span class="nav-price-symbol" aria-hidden="true">$</span>Marketplace</a>
-        <a href="../#matches" aria-current="page"><span class="icon" aria-hidden="true">sports_soccer</span>Results</a>
+        <a href="../../#/marketplace" data-nav="marketplace">Marketplace</a>
+        <a href="../#matches" aria-current="page">Results</a>
       </nav>
       <div class="header-utilities">
         <button class="icon-button theme-toggle" type="button" data-theme-toggle aria-label="Use light theme" title="Use light theme">
-          <span aria-hidden="true">☀︎</span>
+          <svg class="theme-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></svg>
+          <svg class="theme-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 14a9.4 9.4 0 0 1-11-11 9.2 9.2 0 1 0 11 11Z"/></svg>
         </button>
         <a class="button header-wallet" href="../../?wallet=settings#/players">
           <span class="icon" aria-hidden="true">account_balance_wallet</span><span>View wallet</span>
