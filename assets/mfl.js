@@ -1100,6 +1100,24 @@ export async function experienceHistory(id, signal, paced = false) {
     .sort((a, b) => a.date - b.date);
 }
 
+export function playerStatsAtSale(history, soldAt) {
+  let ageAtSale = null;
+  let overallAtSale = null;
+  if (!Number.isFinite(soldAt)) return { ageAtSale, overallAtSale };
+
+  // History is ordered by date. Age and OVR can change in separate records.
+  for (let index = history.length - 1; index >= 0; index--) {
+    const { date, values } = history[index];
+    if (date > soldAt) continue;
+    const age = number(values.age);
+    const overall = number(values.overall);
+    if (Number.isInteger(age) && age > 0) ageAtSale ??= age;
+    if (Number.isInteger(overall) && overall >= 0 && overall <= 100) overallAtSale ??= overall;
+    if (ageAtSale !== null && overallAtSale !== null) break;
+  }
+  return { ageAtSale, overallAtSale };
+}
+
 export function initialPlayerAge(history) {
   const age = number(history?.find(event => event.reason === "INITIAL")?.values?.age);
   return Number.isInteger(age) && age > 0 ? age : null;

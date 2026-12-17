@@ -5,7 +5,7 @@ import {
   createScoutingLoader, experienceHistory, formationPositions, hasScoutMatchStats, hasSeasonBounds, headToHeadMatches, initialPlayerAge,
   matchPage, matchStartingOveralls, matchXpLoss, matchesScoutingGain, matchesSeasonBounds, normaliseAddress, number,
   comparableAskingPrices, latestPlayerListings, lowestPreviousListing, opponentMatchReports, opponentRecentMatches,
-  opponentStandings, player, playerListing, playerProgressions, playerSalesPage, previousListingPage, readable,
+  opponentStandings, player, playerListing, playerProgressions, playerSalesPage, playerStatsAtSale, previousListingPage, readable,
   recentProgressionSources, seasonsInMfl, squadTrainingBenchmark, trainingXpLoss, walletClubs, walletPlayers, walletProgression,
 } from "./mfl.js";
 import { startRanking, indexBatch, rankingPage } from "./scouting-index.js";
@@ -462,9 +462,66 @@ const formerColumns = [
   { key: "soldAt", title: "Sold on", numeric: true },
   { key: "buyer", title: "Buyer" },
   { key: "position", title: "Position" },
+  { key: "ageAtSale", title: "Age when sold", numeric: true },
   { key: "age", title: "Age now", numeric: true },
+  { key: "overallAtSale", title: "OVR when sold", numeric: true },
   { key: "overall", title: "OVR now", numeric: true },
 ];
+const formerHistoryFields = ["ageAtSale", "overallAtSale"];
+let formerHistoryRequest;
+let formerHistoryResumeAt = 0;
+
+function formerHistoryKey({ person, soldAt }) {
+  return `player-sale-stats:${person.id}:${soldAt}`;
+}
+
+function loadFormerHistory(row) {
+  const key = formerHistoryKey(row);
+  const entry = resource(key, async () => {
+    try {
+      const cached = resources.get("history:" + row.person.id);
+      const history = cached?.status === "ready" && cached.loadedAt >= row.soldAt
+        ? cached.value : await experienceHistory(row.person.id, undefined, true);
+      return playerStatsAtSale(history, row.soldAt);
+    } catch (error) {
+      if (error.status === 404) return playerStatsAtSale([], row.soldAt);
+      if (error.status === 429) {
+        formerHistoryResumeAt = error.retryAt;
+        window.setTimeout(() => {
+          if (resources.get(key) === entry) resources.delete(key);
+          if (getRoute().section === "former-players") render(true);
+        }, Math.max(0, formerHistoryResumeAt - Date.now()));
+      }
+      throw error;
+    }
+  });
+  formerHistoryRequest = entry;
+}
+
+function formerHistoryStatus(rows, sorting) {
+  const dated = rows.filter(row => row.soldAt !== null);
+  const pending = dated.filter(row => !row.saleHistory || row.saleHistory.status === "loading");
+  if (Date.now() < formerHistoryResumeAt && dated.length) {
+    return "Waiting to retry sale history after an MFL rate limit.";
+  }
+  if (pending.length) {
+    // Queue a single check. A new render picks up the visible page or the active sort.
+    const next = pending.find(row => !row.saleHistory);
+    if (next && formerHistoryRequest?.status !== "loading") loadFormerHistory(next);
+    const label = sorting ? "Checking sale values for sorting" : "Checking sale values";
+    return `${label} · ${showNumber(dated.length - pending.length)} of ${showNumber(dated.length)}`;
+  }
+  return dated.some(row => row.saleHistory?.status === "error") ? "Some sale values couldn't be loaded. Refresh to retry." : "";
+}
+
+function formerHistoryCell({ saleHistory, soldAt }, field) {
+  if (soldAt === null) return '<span class="muted" title="Sale date unavailable">—</span>';
+  if (saleHistory?.status === "error") return `<span class="muted" title="${esc(saleHistory.error)}">—</span>`;
+  if (saleHistory?.status !== "ready") return '<span class="muted" aria-label="Checking sale history">…</span>';
+  const value = saleHistory.value[field];
+  if (value === null) return '<span class="muted" title="No value recorded by the sale date">—</span>';
+  return field === "ageAtSale" ? showNumber(value) : playerOvr(value);
+}
 
 function formerPlayerTable(rows, order) {
   const headings = formerColumns.map(({ key, title, numeric }) => {
@@ -478,21 +535,27 @@ function formerPlayerTable(rows, order) {
     <table class="data-table scouting-table">
       <caption class="visually-hidden">Latest completed sale of each former player</caption>
       <thead><tr>${headings.join("")}</tr></thead>
-      <tbody>${rows.map(({ person, soldAt, price, buyer, buyerName }) => `<tr>
-        <td>${playerName(person)}</td>
-        <td class="stat-col"><strong>${price === null ? "—" : esc(priceFormat.format(price))}</strong></td>
-        <td class="stat-col">${listingDate(soldAt)}</td>
-        <td title="${esc(buyer)}">${esc(buyerName || (buyer && shortAddress(buyer)) || "—")}</td>
-        <td>${positions(person)}</td>
-        <td class="stat-col">${showNumber(person.age)}</td>
-        <td class="stat-col">${playerOvr(person.overall)}</td>
-      </tr>`).join("")}</tbody>
+      <tbody>${rows.map(row => {
+        const { person, soldAt, price, buyer, buyerName } = row;
+        return `<tr>
+          <td>${playerName(person)}</td>
+          <td class="stat-col"><strong>${price === null ? "—" : esc(priceFormat.format(price))}</strong></td>
+          <td class="stat-col">${listingDate(soldAt)}</td>
+          <td title="${esc(buyer)}">${esc(buyerName || (buyer && shortAddress(buyer)) || "—")}</td>
+          <td>${positions(person)}</td>
+          <td class="stat-col">${formerHistoryCell(row, "ageAtSale")}</td>
+          <td class="stat-col">${showNumber(person.age)}</td>
+          <td class="stat-col">${formerHistoryCell(row, "overallAtSale")}</td>
+          <td class="stat-col">${playerOvr(person.overall)}</td>
+        </tr>`;
+      }).join("")}</tbody>
     </table></div>`;
 }
 
 function formerSaleValue(row, field) {
   if (field === "buyer") return row.buyerName || row.buyer || null;
   if (field === "price" || field === "soldAt") return row[field];
+  if (formerHistoryFields.includes(field)) return row.saleHistory?.value?.[field] ?? null;
   return playerSortValue(row.person, field);
 }
 
@@ -524,8 +587,9 @@ function renderFormerPlayers() {
   const scope = "former-players";
   const state = filterFor(scope);
   const order = state.salesOrder ?? { key: "soldAt", direction: "descending" };
-  const rows = [...former.values()].filter(({ person }) => matchesSearch(person, state.query) &&
-    (!state.position || person.positions.includes(state.position)));
+  const rows = [...former.values()]
+    .filter(({ person }) => matchesSearch(person, state.query) && (!state.position || person.positions.includes(state.position)))
+    .map(row => ({ ...row, saleHistory: resources.get(formerHistoryKey(row)) }));
   rows.sort((a, b) => {
     const left = formerSaleValue(a, order.key);
     const right = formerSaleValue(b, order.key);
@@ -535,10 +599,13 @@ function renderFormerPlayers() {
   });
   const size = 25;
   state.page = Math.min(state.page, Math.max(0, Math.ceil(rows.length / size) - 1));
+  const visible = rows.slice(state.page * size, (state.page + 1) * size);
+  const sortingHistory = formerHistoryFields.includes(order.key);
+  const historyStatus = formerHistoryStatus(sortingHistory ? rows : visible, sortingHistory);
   const busy = page.status === "loading";
   let content = "";
   if (rows.length) {
-    content = formerPlayerTable(rows.slice(state.page * size, (state.page + 1) * size), order) +
+    content = formerPlayerTable(visible, order) +
       pagination(rows.length, state.page, scope, size);
   } else if (busy) content = loading("Checking MFL sales");
   else if (page.status === "ready") {
@@ -551,7 +618,9 @@ function renderFormerPlayers() {
     page.status === "error" ? "Sales history incomplete" : count;
   return hero + `<section class="panel section-gap" aria-label="Player sales">
     <div class="panel-heading">
-      <div><h2>Player sales</h2><p class="heading-meta" role="status">${status}</p></div>
+      <div><h2>Player sales</h2><p class="heading-meta" role="status">${status}</p>
+        ${historyStatus ? `<p class="heading-meta" id="former-history-status">${historyStatus}</p>` : ""}
+      </div>
       <div class="filters">
         ${searchBox("former-search", scope, "Search player or ID", state.query)}
         ${selectBox("former-position", "Filter by position", [["", "All positions"], ...POSITIONS.map(pos => [pos, pos])], state.position, scope, "position")}
@@ -2587,8 +2656,9 @@ document.addEventListener("click", event => {
       break;
     case "refresh-former": {
       resources.delete("wallet-players:" + walletAddress);
-      for (const key of resources.keys()) {
-        if (key.startsWith("player-sales:" + walletAddress + ":")) resources.delete(key);
+      for (const [key, entry] of resources) {
+        if (key.startsWith("player-sales:" + walletAddress + ":")
+          || (key.startsWith("player-sale-stats:") && entry.status === "error")) resources.delete(key);
       }
       filterFor("former-players").page = 0;
       render();
