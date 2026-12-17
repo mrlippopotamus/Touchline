@@ -5,7 +5,7 @@ import {
   createScoutingLoader, experienceHistory, formationPositions, hasScoutMatchStats, hasSeasonBounds, headToHeadMatches, initialPlayerAge,
   matchPage, matchStartingOveralls, matchXpLoss, matchesScoutingGain, matchesSeasonBounds, normaliseAddress, number,
   comparableAskingPrices, latestPlayerListings, lowestPreviousListing, opponentMatchReports, opponentRecentMatches,
-  opponentStandings, player, playerListing, playerProgressions, previousListingPage, readable,
+  opponentStandings, player, playerListing, playerProgressions, playerSalesPage, previousListingPage, readable,
   recentProgressionSources, seasonsInMfl, squadTrainingBenchmark, trainingXpLoss, walletClubs, walletPlayers, walletProgression,
 } from "./mfl.js";
 import { startRanking, indexBatch, rankingPage } from "./scouting-index.js";
@@ -136,7 +136,7 @@ function getRoute() {
     const clubView = !view || view === "roster" ? "squad" : view;
     if (section === "clubs" && Object.hasOwn(clubSections, clubView)) return { section, id, view: clubView };
   }
-  if (["agency", "arena", "clubs", "progression"].includes(section)) return { section };
+  if (["agency", "arena", "clubs", "former-players", "progression"].includes(section)) return { section };
   return { section: "players" };
 }
 
@@ -237,7 +237,10 @@ function agencyTiles() {
 
 function renderAgency() {
   return pageHero("Agency", "Explore the players and clubs in your wallet.") +
-    `<section class="home-wallet-grid section-gap" aria-label="Agency tools">${agencyTiles()}</section>`;
+    `<section class="home-wallet-grid section-gap" aria-label="Agency tools">${agencyTiles()}</section>
+    <div class="home-explore-links section-gap">
+      ${homeToolLink("Former Players", "View completed player sales and prices.", "#/former-players", icon("calendar_month"))}
+    </div>`;
 }
 
 function renderHome() {
@@ -452,6 +455,112 @@ function renderPlayers() {
     ${metric("Highest OVR", playerOvr(best?.overall), "military_tech", best?.name)}
   </div>` + playerList(roster, "players", "Player pool", "This wallet has no active players listed by MFL.");
 }
+
+const formerColumns = [
+  { key: "name", title: "Player" },
+  { key: "price", title: "Sale price", numeric: true },
+  { key: "soldAt", title: "Sold on", numeric: true },
+  { key: "buyer", title: "Buyer" },
+  { key: "position", title: "Position" },
+  { key: "age", title: "Age now", numeric: true },
+  { key: "overall", title: "OVR now", numeric: true },
+];
+
+function formerPlayerTable(rows, order) {
+  const headings = formerColumns.map(({ key, title, numeric }) => {
+    const sort = order.key === key ? ` aria-sort="${order.direction}"` : "";
+    return `<th scope="col"${numeric ? ' class="stat-col"' : ""}${sort}>
+      <button type="button" class="column-sort-button" data-action="sort-former" data-field="${key}"
+        id="former-sort-${key}" aria-label="Sort by ${title}">${title}</button><span class="column-sort-indicator" aria-hidden="true"></span>
+    </th>`;
+  });
+  return `<div class="table-scroll player-scroll" tabindex="0" aria-label="Former players">
+    <table class="data-table scouting-table">
+      <caption class="visually-hidden">Latest completed sale of each former player</caption>
+      <thead><tr>${headings.join("")}</tr></thead>
+      <tbody>${rows.map(({ person, soldAt, price, buyer, buyerName }) => `<tr>
+        <td>${playerName(person)}</td>
+        <td class="stat-col"><strong>${price === null ? "—" : esc(priceFormat.format(price))}</strong></td>
+        <td class="stat-col">${listingDate(soldAt)}</td>
+        <td title="${esc(buyer)}">${esc(buyerName || (buyer && shortAddress(buyer)) || "—")}</td>
+        <td>${positions(person)}</td>
+        <td class="stat-col">${showNumber(person.age)}</td>
+        <td class="stat-col">${playerOvr(person.overall)}</td>
+      </tr>`).join("")}</tbody>
+    </table></div>`;
+}
+
+function formerSaleValue(row, field) {
+  if (field === "buyer") return row.buyerName || row.buyer || null;
+  if (field === "price" || field === "soldAt") return row[field];
+  return playerSortValue(row.person, field);
+}
+
+function renderFormerPlayers() {
+  const hero = pageHero("Former Players", "Players you sold and no longer own. Each player appears once, with their latest sale.");
+  const address = walletAddress;
+  if (!address) return hero;
+  const roster = resource("wallet-players:" + address, () => walletPlayers(address), agencyRefreshMs);
+  if (roster.status !== "ready") {
+    const body = roster.status === "loading" ? loading("Checking current players") : loadError(roster, "Couldn't check current ownership");
+    return hero + `<section class="panel section-gap">${body}</section>`;
+  }
+
+  // Read cached pages newest first. Only start the next request while this wallet's page is open.
+  const owned = new Set(roster.value.map(person => person.id));
+  const former = new Map();
+  let cursor = "", page;
+  do {
+    const before = cursor;
+    page = resource(`player-sales:${address}:${before}`, () => playerSalesPage(address, before), agencyRefreshMs);
+    if (page.status !== "ready") break;
+    for (const sale of page.value.sales) {
+      const id = sale.person.id;
+      if (!owned.has(id) && !former.has(id)) former.set(id, sale);
+    }
+    cursor = page.value.cursor;
+  } while (cursor);
+
+  const scope = "former-players";
+  const state = filterFor(scope);
+  const order = state.salesOrder ?? { key: "soldAt", direction: "descending" };
+  const rows = [...former.values()].filter(({ person }) => matchesSearch(person, state.query) &&
+    (!state.position || person.positions.includes(state.position)));
+  rows.sort((a, b) => {
+    const left = formerSaleValue(a, order.key);
+    const right = formerSaleValue(b, order.key);
+    if (left === null || right === null) return Number(left === null) - Number(right === null);
+    const diff = typeof left === "string" ? left.localeCompare(right) : left - right;
+    return order.direction === "ascending" ? diff : -diff;
+  });
+  const size = 25;
+  state.page = Math.min(state.page, Math.max(0, Math.ceil(rows.length / size) - 1));
+  const busy = page.status === "loading";
+  let content = "";
+  if (rows.length) {
+    content = formerPlayerTable(rows.slice(state.page * size, (state.page + 1) * size), order) +
+      pagination(rows.length, state.page, scope, size);
+  } else if (busy) content = loading("Checking MFL sales");
+  else if (page.status === "ready") {
+    content = former.size ? notice("No matching players", "Try another name, ID or position.", { symbol: "search" }) :
+      notice("No former players found", "No completed sales were found for players outside your current squad.", { symbol: "groups" });
+  }
+  if (page.status === "error") content += loadError(page, former.size ? "Couldn't load earlier sales" : "Couldn't load player sales");
+  const count = `${showNumber(rows.length)} ${rows.length === 1 ? "player" : "players"}`;
+  const status = busy ? (former.size ? count + " · Checking earlier sales…" : "Checking MFL sales…") :
+    page.status === "error" ? "Sales history incomplete" : count;
+  return hero + `<section class="panel section-gap" aria-label="Player sales">
+    <div class="panel-heading">
+      <div><h2>Player sales</h2><p class="heading-meta" role="status">${status}</p></div>
+      <div class="filters">
+        ${searchBox("former-search", scope, "Search player or ID", state.query)}
+        ${selectBox("former-position", "Filter by position", [["", "All positions"], ...POSITIONS.map(pos => [pos, pos])], state.position, scope, "position")}
+        <button class="button" type="button" id="former-refresh" data-action="refresh-former"${busy ? " disabled" : ""}>Refresh</button>
+      </div>
+    </div>${content}
+  </section>`;
+}
+
 
 function clubMark(team) {
   return `<span class="club-mark" style="--club-accent:${team.accent}">
@@ -2289,6 +2398,7 @@ function render(preserveFocus = false) {
   let view;
   if (page.section === "home") view = renderHome();
   else if (page.section === "agency") view = renderAgency();
+  else if (page.section === "former-players") view = renderFormerPlayers();
   else if (page.section === "arena") view = renderArena();
   else if (page.section === "clubs") view = page.id ? renderClub(page.id, page.view) : renderClubs();
   else if (page.section === "progression") view = renderProgression();
@@ -2475,6 +2585,26 @@ document.addEventListener("click", event => {
       resources.delete(button.dataset.key);
       render();
       break;
+    case "refresh-former": {
+      resources.delete("wallet-players:" + walletAddress);
+      for (const key of resources.keys()) {
+        if (key.startsWith("player-sales:" + walletAddress + ":")) resources.delete(key);
+      }
+      filterFor("former-players").page = 0;
+      render();
+      break;
+    }
+    case "sort-former": {
+      const state = filterFor("former-players");
+      const current = state.salesOrder ?? { key: "soldAt", direction: "descending" };
+      const column = formerColumns.find(item => item.key === button.dataset.field);
+      const first = column.numeric ? "descending" : "ascending";
+      state.salesOrder = { key: column.key, direction: current.key === column.key && current.direction === first
+        ? (first === "descending" ? "ascending" : "descending") : first };
+      state.page = 0;
+      render(true);
+      break;
+    }
     case "sort-squad": {
       const state = filterFor(button.dataset.scope);
       const column = squadListColumns.find(({ key }) => key === button.dataset.field);
@@ -2684,7 +2814,7 @@ function refreshVisibleData() {
   const route = getRoute();
   const scouting = activeScoutingView(route);
   if (scouting) refreshScoutingRollover(scouting);
-  else if (["players", "clubs", "progression", "arena"].includes(route.section)) render(true);
+  else if (["players", "clubs", "former-players", "progression", "arena"].includes(route.section)) render(true);
 }
 document.addEventListener("visibilitychange", refreshVisibleData);
 window.setInterval(refreshVisibleData, agencyRefreshMs);

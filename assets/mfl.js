@@ -390,6 +390,41 @@ export async function walletPlayers(wallet) {
   throw new Error("The wallet exceeded MFL's pagination limit for this request.");
 }
 
+// PlayMFL uses user1 for the seller and user2 for the buyer on players.sold events.
+export async function playerSalesPage(wallet, before = "") {
+  const seller = normaliseAddress(wallet);
+  if (!seller) throw new Error("Choose a valid Flow wallet to see sales.");
+  const payload = await scoutingGet("/events", {
+    type: "players.sold", user1WalletAddress: seller, limit: OWNERSHIP_EVENT_LIMIT,
+    ...(before ? { beforeEventId: before } : {}),
+  });
+  const events = list(payload, "items");
+  const cursor = events.length === OWNERSHIP_EVENT_LIMIT ? recordId(events.at(-1)?.id) : "";
+  if (events.length > OWNERSHIP_EVENT_LIMIT || (events.length === OWNERSHIP_EVENT_LIMIT &&
+      (!cursor || (before && BigInt(cursor) >= BigInt(before))))) {
+    throw new Error("MFL couldn't advance to earlier player sales. Try again.");
+  }
+  const sales = [];
+  for (const event of events) {
+    const data = event?.data;
+    if (event?.type !== "players.sold" || eventWallet(data?.seller) !== seller) continue;
+    const id = recordId(data.player);
+    const buyer = eventWallet(data.buyer);
+    if (!id || buyer === seller) continue;
+    const profile = payload.resources?.players?.[id];
+    const person = toPlayer(recordId(profile?.id) === id ? profile : { id });
+    const buyerName = payload.resources?.users?.[buyer]?.name;
+    const price = number(data.price);
+    const date = dateValue(event.date);
+    sales.push({
+      person, buyer, buyerName: typeof buyerName === "string" ? buyerName.trim() : "",
+      soldAt: date > 0 && Number.isFinite(new Date(date).getTime()) ? date : null,
+      price: price !== null && price >= 0 ? price : null,
+    });
+  }
+  return { sales, cursor };
+}
+
 export async function walletClubs(wallet) {
   const data = await get("/clubs", { walletAddress: wallet, withLeagueRank: true, withNextMatch: true, withPlayersCount: true, withLastMatches: true });
   const clubs = new Map();
