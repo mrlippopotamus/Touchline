@@ -649,9 +649,12 @@ input::placeholder, textarea::placeholder { color: var(--soft); }
 .progression-recent-column h3 { padding: 11px 19px; font-size: .97rem; }
 .progression-recent-empty { padding: 10px 19px 17px; color: var(--muted); font-size: .875rem; }
 .progression-recent-table { table-layout: fixed; }
-.progression-recent-column .progression-recent-table th:first-child { width: 54%; }
+.progression-recent-column .progression-recent-table th:first-child { width: 60%; }
 .progression-recent-table tbody td { white-space: normal; vertical-align: middle; overflow-wrap: anywhere; }
 .progression-recent-table .player-name > span:last-child { min-width: 0; overflow-wrap: anywhere; }
+.recent-player-details { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 7px; }
+.recent-player-details .number { white-space: nowrap; }
+.recent-player-details :is(.position-tag, .player-ovr) { min-width: 0; padding: 2px 5px; font-size: inherit; }
 .progression-gains { display: flex; flex-wrap: wrap; gap: 4px 10px; }
 .progression-gains span { white-space: nowrap; }
 .progression-recent-other { border-top: 1px solid var(--line); }

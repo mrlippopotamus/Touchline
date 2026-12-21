@@ -334,10 +334,15 @@ function playerOvr(value, showLabel = false) {
   return `<span class="rating player-ovr ovr-${tier.name.toLowerCase()}" title="${tier.name} rarity">${showNumber(value)}${showLabel ? " OVR" : ""}</span>`;
 }
 
-function playerName(person) {
+function playerName(person, { showDetails = false } = {}) {
+  const id = `#${person.id}${person.retirement === 0 ? " · Retired" : ""}`;
+  const meta = showDetails ? `<span class="name-meta recent-player-details">
+    <span>${id}</span>${person.age === null ? "" : `<span class="number">Age ${showNumber(person.age)}</span>`}
+    ${person.positions.length ? positions(person) : ""}
+    ${Number.isFinite(person.overall) ? playerOvr(person.overall, true) : ""}
+  </span>` : `<span class="name-meta">${id}</span>`;
   return `<a class="player-name" href="#/players/${person.id}">
-    ${portrait(person)}<span><span class="name-text">${esc(person.name)}</span>
-    <span class="name-meta">#${person.id}${person.retirement === 0 ? " · Retired" : ""}</span></span>
+    ${portrait(person)}<span><span class="name-text">${esc(person.name)}</span>${meta}</span>
   </a>`;
 }
 
@@ -1212,7 +1217,7 @@ function recentGainTable(rows, label, showSource = false) {
   return `<div class="table-scroll" role="region" tabindex="0" aria-label="${esc(label)}">
     <table class="data-table progression-recent-table">
       <thead><tr><th scope="col">Player</th><th scope="col">Gains</th>${showSource ? '<th scope="col">Source</th>' : ""}</tr></thead>
-      <tbody>${rows.map(({ person, gains, reason }) => `<tr><td>${playerName(person)}</td>
+      <tbody>${rows.map(({ person, gains, reason }) => `<tr><td>${playerName(person, { showDetails: true })}</td>
         <td><div class="progression-gains">${gainFields.filter(({ key }) => getGain(gains, key) > 0)
           .map(({ key, short }) => `<span class="delta number">+${showNumber(getGain(gains, key))} ${short}</span>`).join("")}</div></td>
         ${showSource ? `<td>${esc(readable(reason) || "Source unavailable")}</td>` : ""}
