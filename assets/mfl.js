@@ -1195,10 +1195,18 @@ function* positiveRatingChanges(events, start, end) {
       const previous = ratings[field];
       ratings[field] = value;
       if (inWindow && previous !== undefined && value > previous) {
-        yield { reason: event.reason, field, gain: value - previous };
+        yield { date: event.date, reason: event.reason, field, gain: value - previous };
       }
     }
   }
+}
+
+export function lastAttributeGainAt(events, checkedAt = Date.now()) {
+  let latest = null;
+  for (const { date, field } of positiveRatingChanges(events, -Infinity, checkedAt)) {
+    if (field !== "overall") latest = date;
+  }
+  return latest;
 }
 
 export function recentProgressionSources(events, changes, checkedAt) {

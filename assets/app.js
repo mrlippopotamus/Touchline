@@ -4,7 +4,7 @@ import {
   clubHistoryPage, clubMatches, clubMatchStats, clubPlayerGains, clubProgressionHistories, clubRecentCompetitiveMatches, clubTrainingCoaches,
   createScoutingLoader, experienceHistory, formationPositions, hasScoutMatchStats, hasSeasonBounds, headToHeadMatches, initialPlayerAge,
   matchPage, matchStartingOveralls, matchXpLoss, matchesScoutingGain, matchesSeasonBounds, normaliseAddress, number,
-  comparableAskingPrices, latestPlayerListings, lowestPreviousListing, opponentMatchReports, opponentRecentMatches,
+  comparableAskingPrices, lastAttributeGainAt, latestPlayerListings, lowestPreviousListing, opponentMatchReports, opponentRecentMatches,
   opponentStandings, player, playerListing, playerProgressions, playerSalesPage, playerStatsAtSale, previousListingPage, readable,
   recentProgressionSources, seasonsInMfl, squadTrainingBenchmark, trainingXpLoss, walletClubs, walletPlayers, walletProgression,
 } from "./mfl.js";
@@ -41,6 +41,7 @@ const xpLossFormat = new Intl.NumberFormat(undefined, { style: "percent", maximu
 const priceFormat = new Intl.NumberFormat(undefined, { style: "currency", currency: "USD", currencyDisplay: "narrowSymbol" });
 const listingTime = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
 const dateFormat = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
+const gainTime = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23", timeZone: "UTC" });
 const kickoffDate = new Intl.DateTimeFormat(undefined, { weekday: "short", day: "numeric", month: "short", year: "numeric" });
 const kickoffTime = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", timeZoneName: "short" });
 const chartDate = new Intl.DateTimeFormat(undefined, { month: "short", year: "2-digit", timeZone: "UTC" });
@@ -163,13 +164,14 @@ function resource(key, load, maxAge = Infinity, cache = resources) {
   if (!cache.has(key)) {
     const entry = { key, status: "loading" };
     cache.set(key, entry);
-    Promise.resolve().then(load).then(value => {
+    entry.request = Promise.resolve().then(load).then(value => {
       entry.status = "ready";
       entry.value = value;
       entry.loadedAt = Date.now();
     }).catch(error => {
       entry.status = "error";
       entry.error = error.message || "We couldn't load this data.";
+      entry.retryAt = error.retryAt;
     }).finally(() => {
       if (cache.get(key) === entry) render(true);
     });
@@ -1199,12 +1201,24 @@ function gainBars(rows, field) {
   }).join("")}</div>`;
 }
 
+function historyIsStale(entry) {
+  return entry?.retryAt <= Date.now() || (entry?.status === "ready" && Date.now() - entry.loadedAt >= agencyRefreshMs);
+}
+
+function playerHistory(id, { paced = false, minLoadedAt = 0 } = {}) {
+  const key = "history:" + id;
+  const cached = resources.get(key);
+  if (historyIsStale(cached) || (cached?.status === "ready" && cached.loadedAt < minLoadedAt)) resources.delete(key);
+  return resource(key, () => experienceHistory(id, undefined, paced));
+}
+
 async function loadProgressionSources(rows, checkedAt) {
   const sources = new Map();
   const concurrency = 4;
   for (let index = 0; index < rows.length; index += concurrency) {
     const batch = rows.slice(index, index + concurrency);
-    const histories = await Promise.allSettled(batch.map(({ person }) => experienceHistory(person.id)));
+    const histories = batch.map(({ person }) => playerHistory(person.id, { minLoadedAt: checkedAt }));
+    await Promise.all(histories.map(history => history.request));
     for (const [offset, history] of histories.entries()) {
       const { person, changes } = batch[offset];
       sources.set(person.id, recentProgressionSources(history.value ?? [], changes, checkedAt));
@@ -1286,6 +1300,37 @@ function recentProgressionPanel(address, players) {
   </section>`;
 }
 
+let lastGainHistory;
+let lastGainRetryAt = 0;
+
+function checkVisibleGainHistory(rows) {
+  if (document.hidden || lastGainHistory?.status === "loading" || Date.now() < lastGainRetryAt) return;
+  const histories = rows.map(({ person }) => resources.get("history:" + person.id));
+  const retryAt = Math.max(lastGainHistory?.retryAt ?? 0, ...histories.map(entry => entry?.retryAt ?? 0));
+  if (retryAt > Date.now()) {
+    lastGainRetryAt = retryAt;
+    window.setTimeout(() => {
+      if (getRoute().section === "progression") render(true);
+    }, retryAt - Date.now());
+    return;
+  }
+  const pending = histories.findIndex(entry => !entry || historyIsStale(entry));
+  // Read one visible player's history at a time, following the shared MFL request pace.
+  if (pending >= 0) lastGainHistory = playerHistory(rows[pending].person.id, { paced: true });
+}
+
+function lastAttributeGainCell(id) {
+  const entry = resources.get("history:" + id);
+  if (!entry || entry.status === "loading" || historyIsStale(entry)) {
+    return '<span class="muted" aria-label="Checking latest attribute gain">…</span>';
+  }
+  if (entry.status === "error") return `<span class="muted" aria-label="Attribute gain history unavailable" title="${esc(entry.error)}">—</span>`;
+  const timestamp = lastAttributeGainAt(entry.value, entry.loadedAt);
+  if (timestamp === null) return '<span class="muted" title="No recorded attribute gain">—</span>';
+  return `<time datetime="${new Date(timestamp).toISOString()}">${esc(formatDate(timestamp))}
+    <span class="name-meta">${esc(gainTime.format(timestamp))} UTC</span></time>`;
+}
+
 function playerProgressionPanel(players, entry, state, period) {
   const scope = "progression";
   const periodLabel = progressionTablePeriods.find(([value]) => value === period)[1];
@@ -1299,6 +1344,7 @@ function playerProgressionPanel(players, entry, state, period) {
     rows.sort((a, b) => (getGain(b.changes, state.field) ?? -Infinity) - (getGain(a.changes, state.field) ?? -Infinity) || sortByRating(a.person, b.person));
     state.page = Math.min(state.page, Math.ceil(rows.length / pageSize) - 1);
     const visible = rows.slice(state.page * pageSize, (state.page + 1) * pageSize);
+    checkVisibleGainHistory(visible);
     const activeField = gainFields.find(field => field.key === state.field);
     const columns = gainFields.filter(field => field.key !== state.field);
     body = `<div class="table-scroll player-scroll" tabindex="0" aria-label="Player attribute gains">
@@ -1307,10 +1353,12 @@ function playerProgressionPanel(players, entry, state, period) {
         <thead><tr><th scope="col">Player</th><th class="stat-col" scope="col">OVR</th>
           <th scope="col" class="stat-col">Δ ${activeField.short}</th>
           ${columns.map(field => `<th scope="col" class="stat-col" title="${field.title} change">Δ ${field.short}</th>`).join("")}
+          <th scope="col" class="stat-col" title="Most recent recorded increase in any attribute across the player's full history">Last attribute gain</th>
         </tr></thead>
         <tbody>${visible.map(({ person, changes }) => `<tr><td>${playerName(person)}</td><td class="stat-col">${playerOvr(person.overall)}</td>
           <td class="stat-col">${showGain(getGain(changes, state.field))}</td>
           ${columns.map(({ key }) => `<td class="stat-col">${showGain(getGain(changes, key))}</td>`).join("")}
+          <td class="stat-col">${lastAttributeGainCell(person.id)}</td>
         </tr>`).join("")}</tbody>
       </table></div>${pagination(rows.length, state.page, scope)}`;
   }
@@ -2101,7 +2149,7 @@ function matchesPanel(entry, id) {
 
 function renderPlayer(id) {
   const detail = resource("player:" + id, () => player(id), agencyRefreshMs);
-  const history = resource("history:" + id, () => experienceHistory(id), agencyRefreshMs);
+  const history = playerHistory(id);
   const matches = resource("matches:" + id, () => matchPage(id), agencyRefreshMs);
   const person = detail.value || playerHint(id);
   const top = breadcrumb("Players", "#/players", person?.name || "Player " + id);
@@ -2650,7 +2698,12 @@ document.addEventListener("click", event => {
       break;
     case "retry":
       if (button.dataset.key === "recent-progression:" + walletAddress) {
-        resources.delete("wallet-players:" + walletAddress);
+        const rosterKey = "wallet-players:" + walletAddress;
+        for (const person of resources.get(rosterKey)?.value ?? []) {
+          const key = "history:" + person.id;
+          if (resources.get(key)?.status !== "loading") resources.delete(key);
+        }
+        resources.delete(rosterKey);
         const progressionKey = "wallet-progression:" + walletAddress;
         for (const key of resources.keys()) {
           if (key === progressionKey || key.startsWith(progressionKey + ":")) resources.delete(key);
