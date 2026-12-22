@@ -10,6 +10,7 @@ import {
 } from "./mfl.js";
 import { startRanking, indexBatch, rankingPage } from "./scouting-index.js";
 import { canVerifyRelease, currentMflRollover, loadScoutingSeasons, packedThisSeason } from "./scouting-seasons.js";
+import { progressionRefreshMs, progressionRefreshStart, progressionSnapshot, storeProgressionSnapshot } from "./progression-cache.js";
 import { readFormationMatrix } from "./matrix-data.js";
 import { buildMatchPlan } from "./scout-plan.js";
 import { recordWalletLookup } from "./wallet.js";
@@ -171,6 +172,7 @@ function resource(key, load, maxAge = Infinity, cache = resources) {
     }).catch(error => {
       entry.status = "error";
       entry.error = error.message || "We couldn't load this data.";
+      entry.loadedAt = Date.now();
       entry.retryAt = error.retryAt;
     }).finally(() => {
       if (cache.get(key) === entry) render(true);
@@ -1208,7 +1210,7 @@ function historyIsStale(entry) {
 function playerHistory(id, { paced = false, minLoadedAt = 0 } = {}) {
   const key = "history:" + id;
   const cached = resources.get(key);
-  if (historyIsStale(cached) || (cached?.status === "ready" && cached.loadedAt < minLoadedAt)) resources.delete(key);
+  if (historyIsStale(cached) || cached?.loadedAt < minLoadedAt) resources.delete(key);
   return resource(key, () => experienceHistory(id, undefined, paced));
 }
 
@@ -1302,74 +1304,173 @@ function recentProgressionPanel(address, players) {
 
 let lastGainHistory;
 let lastGainRetryAt = 0;
+let progressionRefreshAt = 0;
 
-function checkVisibleGainHistory(rows) {
-  if (document.hidden || lastGainHistory?.status === "loading" || Date.now() < lastGainRetryAt) return;
-  const histories = rows.map(({ person }) => resources.get("history:" + person.id));
+function lastGainSnapshot(id, refreshStart) {
+  const key = "last-attribute-gain:" + id;
+  const saved = progressionSnapshot(key);
+  if (saved?.checkedAt >= refreshStart) return saved;
+  const history = resources.get("history:" + id);
+  if (history?.status === "ready" && history.loadedAt >= refreshStart) {
+    return storeProgressionSnapshot(key, lastAttributeGainAt(history.value, history.loadedAt), history.loadedAt);
+  }
+  return saved;
+}
+
+function checkGainDates(rows, refreshStart) {
+  const pending = rows.filter(({ person, lastGain }) => {
+    if (lastGain?.checkedAt >= refreshStart) return false;
+    const history = resources.get("history:" + person.id);
+    return history?.status !== "error" || history.loadedAt < refreshStart || Boolean(history.retryAt);
+  });
+  if (!pending.length || document.hidden || lastGainHistory?.status === "loading" || Date.now() < lastGainRetryAt) return pending.length;
+  const histories = pending.map(({ person }) => resources.get("history:" + person.id));
   const retryAt = Math.max(lastGainHistory?.retryAt ?? 0, ...histories.map(entry => entry?.retryAt ?? 0));
   if (retryAt > Date.now()) {
     lastGainRetryAt = retryAt;
     window.setTimeout(() => {
       if (getRoute().section === "progression") render(true);
     }, retryAt - Date.now());
-    return;
+    return pending.length;
   }
-  const pending = histories.findIndex(entry => !entry || historyIsStale(entry));
-  // Read one visible player's history at a time, following the shared MFL request pace.
-  if (pending >= 0) lastGainHistory = playerHistory(rows[pending].person.id, { paced: true });
+  // Keep one paced history request in flight, including when sorting across pages.
+  const next = pending.find(({ person }) => resources.get("history:" + person.id)?.status !== "loading");
+  if (next) lastGainHistory = playerHistory(next.person.id, { paced: true, minLoadedAt: refreshStart });
+  return pending.length;
 }
 
-function lastAttributeGainCell(id) {
-  const entry = resources.get("history:" + id);
-  if (!entry || entry.status === "loading" || historyIsStale(entry)) {
+function gainTimestamp(snapshot) {
+  const timestamp = snapshot?.value;
+  return Number.isSafeInteger(timestamp) && timestamp > 0 && timestamp <= snapshot.checkedAt ? timestamp : null;
+}
+
+function lastAttributeGainCell({ person, lastGain }) {
+  if (!lastGain) {
+    const entry = resources.get("history:" + person.id);
+    if (entry?.status === "error" && !historyIsStale(entry)) {
+      return `<span class="muted" aria-label="Attribute gain history unavailable" title="${esc(entry.error)}">—</span>`;
+    }
     return '<span class="muted" aria-label="Checking latest attribute gain">…</span>';
   }
-  if (entry.status === "error") return `<span class="muted" aria-label="Attribute gain history unavailable" title="${esc(entry.error)}">—</span>`;
-  const timestamp = lastAttributeGainAt(entry.value, entry.loadedAt);
+  const timestamp = gainTimestamp(lastGain);
   if (timestamp === null) return '<span class="muted" title="No recorded attribute gain">—</span>';
   return `<time datetime="${new Date(timestamp).toISOString()}">${esc(formatDate(timestamp))}
     <span class="name-meta">${esc(gainTime.format(timestamp))} UTC</span></time>`;
 }
 
-function playerProgressionPanel(players, entry, state, period) {
+function progressionOrder(state) {
+  return state.progressionOrder ?? { key: "gain-" + state.field, direction: "descending" };
+}
+
+function progressionSortValue(row, key) {
+  if (key === "name") return row.person.name;
+  if (key === "overall") return row.person.overall;
+  if (key === "lastGain") return gainTimestamp(row.lastGain);
+  return getGain(row.changes, key.slice("gain-".length));
+}
+
+function progressionSortHeading(key, label, title, order) {
+  const sort = key === order.key ? ` aria-sort="${order.direction}"` : "";
+  return `<th scope="col"${key !== "name" ? ' class="stat-col"' : ""}${sort} title="${esc(title)}">
+    <button id="progression-sort-${key}" class="column-sort-button" type="button" data-action="sort-progression"
+      data-field="${key}" aria-label="Sort by ${esc(label)}">${esc(label)}</button><span class="column-sort-indicator" aria-hidden="true"></span>
+  </th>`;
+}
+
+function playerProgressionPanel(players, entry, state, period, refreshStart) {
   const scope = "progression";
   const periodLabel = progressionTablePeriods.find(([value]) => value === period)[1];
   const filtered = players.filter(person => matchesSearch(person, state.query));
+  const order = progressionOrder(state);
   let body;
+  let pendingSort = 0;
   if (entry.status === "error") body = loadError(entry, "Player progression couldn't be loaded");
   else if (entry.status === "loading") body = loading("Loading player gains");
   else if (!filtered.length) body = notice("No matching players", "Try another player name or ID.", { symbol: "search" });
   else {
     const rows = filtered.map(person => ({ person, changes: entry.value[person.id] }));
-    rows.sort((a, b) => (getGain(b.changes, state.field) ?? -Infinity) - (getGain(a.changes, state.field) ?? -Infinity) || sortByRating(a.person, b.person));
+    const sortingDates = order.key === "lastGain";
+    if (sortingDates) {
+      for (const row of rows) row.lastGain = lastGainSnapshot(row.person.id, refreshStart);
+      pendingSort = checkGainDates(rows, refreshStart);
+    }
+    rows.sort((a, b) => {
+      const left = progressionSortValue(a, order.key);
+      const right = progressionSortValue(b, order.key);
+      if (left === null || right === null) return Number(left === null) - Number(right === null) || sortByRating(a.person, b.person);
+      const difference = typeof left === "string" ? left.localeCompare(right) : left - right;
+      return (order.direction === "ascending" ? difference : -difference) || sortByRating(a.person, b.person);
+    });
     state.page = Math.min(state.page, Math.ceil(rows.length / pageSize) - 1);
     const visible = rows.slice(state.page * pageSize, (state.page + 1) * pageSize);
-    checkVisibleGainHistory(visible);
+    if (!sortingDates) {
+      for (const row of visible) row.lastGain = lastGainSnapshot(row.person.id, refreshStart);
+      checkGainDates(visible, refreshStart);
+    }
     const activeField = gainFields.find(field => field.key === state.field);
-    const columns = gainFields.filter(field => field.key !== state.field);
+    const columns = [activeField, ...gainFields.filter(field => field.key !== state.field)];
     body = `<div class="table-scroll player-scroll" tabindex="0" aria-label="Player attribute gains">
-      <table class="data-table">
+      <table class="data-table wallet-progression-table">
         <caption class="visually-hidden">Player attribute gains · ${periodLabel}</caption>
-        <thead><tr><th scope="col">Player</th><th class="stat-col" scope="col">OVR</th>
-          <th scope="col" class="stat-col">Δ ${activeField.short}</th>
-          ${columns.map(field => `<th scope="col" class="stat-col" title="${field.title} change">Δ ${field.short}</th>`).join("")}
-          <th scope="col" class="stat-col" title="Most recent recorded increase in any attribute across the player's full history">Last attribute gain</th>
+        <thead><tr>
+          ${progressionSortHeading("name", "Player", "Player name", order)}
+          ${progressionSortHeading("overall", "OVR", "Current OVR", order)}
+          ${columns.map(field => progressionSortHeading("gain-" + field.key, "Δ " + field.short, field.title + " change", order)).join("")}
+          ${progressionSortHeading("lastGain", "Last attribute gain", "Most recent recorded attribute gain across the player's full history", order)}
         </tr></thead>
-        <tbody>${visible.map(({ person, changes }) => `<tr><td>${playerName(person)}</td><td class="stat-col">${playerOvr(person.overall)}</td>
-          <td class="stat-col">${showGain(getGain(changes, state.field))}</td>
-          ${columns.map(({ key }) => `<td class="stat-col">${showGain(getGain(changes, key))}</td>`).join("")}
-          <td class="stat-col">${lastAttributeGainCell(person.id)}</td>
-        </tr>`).join("")}</tbody>
+        <tbody>${visible.map(row => {
+          const { person, changes } = row;
+          return `<tr><td>${playerName(person)}</td><td class="stat-col">${playerOvr(person.overall)}</td>
+            ${columns.map(({ key }) => `<td class="stat-col">${showGain(getGain(changes, key))}</td>`).join("")}
+            <td class="stat-col">${lastAttributeGainCell(row)}</td>
+          </tr>`;
+        }).join("")}</tbody>
       </table></div>${pagination(rows.length, state.page, scope)}`;
   }
+  const summaryUpdate = entry.refreshStatus === "error" ? `<div class="table-footer">
+    <span>Couldn’t refresh progression. Showing saved gains.</span>
+    <button class="button" type="button" data-action="retry" data-key="${esc(entry.key)}">Try again</button>
+  </div>` : "";
   return `<section class="panel" aria-label="Player progression">
-    <div class="panel-heading"><div><h2>Player progression</h2><p role="status" class="heading-meta">${showNumber(filtered.length)} ${filtered.length === 1 ? "player" : "players"}</p></div>
+    <div class="panel-heading"><div><h2>Player progression</h2>
+      <p role="status" class="heading-meta">${showNumber(filtered.length)} ${filtered.length === 1 ? "player" : "players"}</p>
+      ${pendingSort ? `<p class="heading-meta">Checking ${showNumber(pendingSort)} gain dates for this sort…</p>` : ""}
+      ${entry.refreshStatus === "loading" ? '<p class="heading-meta">Refreshing saved gains…</p>' : ""}
+    </div>
       <div class="filters">
         ${selectBox("progression-period", "Player progression period", progressionTablePeriods, period, scope, "period")}
         ${searchBox("progression-search", scope, "Search player or ID", state.query)}
       </div>
-    </div>${body}
+    </div>${body}${summaryUpdate}
   </section>`;
+}
+
+function scheduledWalletProgression(address, period, refreshStart) {
+  const key = "wallet-progression:" + address + (period === "ALL" ? "" : ":" + period);
+  const saved = progressionSnapshot(key);
+  if (saved?.checkedAt >= refreshStart) return { key, status: "ready", value: saved.value };
+
+  const attempt = resources.get(key);
+  if (attempt && attempt.status !== "loading" && attempt.refreshStart !== refreshStart) resources.delete(key);
+  const entry = resource(key, async () => {
+    const checkedAt = Date.now();
+    const value = await walletProgression(address, period === "ALL" ? period : Number(period));
+    storeProgressionSnapshot(key, value, checkedAt);
+    return value;
+  });
+  entry.refreshStart ??= refreshStart;
+  return saved ? { key, status: "ready", value: saved.value, refreshStatus: entry.status } : entry;
+}
+
+function scheduleProgressionRefresh(refreshStart) {
+  const next = refreshStart + progressionRefreshMs;
+  if (progressionRefreshAt === next) return;
+  progressionRefreshAt = next;
+  window.setTimeout(() => {
+    if (progressionRefreshAt !== next) return;
+    progressionRefreshAt = 0;
+    if (!document.hidden && getRoute().section === "progression") render(true);
+  }, Math.max(1, next - Date.now()));
 }
 
 function renderProgression() {
@@ -1378,16 +1479,17 @@ function renderProgression() {
   if (!address) return hero;
   const roster = resource("wallet-players:" + address, () => walletPlayers(address), agencyRefreshMs);
   const players = { ...roster, value: roster.value?.filter(person => person.retirement !== 0) };
-  const progressionKey = "wallet-progression:" + address;
-  const progression = resource(progressionKey, () => walletProgression(address), agencyRefreshMs);
+  const refreshStart = progressionRefreshStart();
+  scheduleProgressionRefresh(refreshStart);
+  const progression = scheduledWalletProgression(address, "ALL", refreshStart);
   const overview = hero + recentProgressionPanel(address, players);
   if (players.status === "error") return overview + `<section class="panel section-gap">${loadError(players, "Player progression couldn't be loaded")}</section>`;
   if (players.status === "loading") return overview + `<section class="panel section-gap">${loading("Loading players")}</section>`;
   if (!players.value.length) return overview + `<section class="panel section-gap">${notice("No active players found", "Choose a wallet with active players to view progression.", { symbol: "groups" })}</section>`;
   const state = filterFor("progression");
   const period = state.period ?? "ALL";
-  const selected = period === "ALL" ? progression : resource(`${progressionKey}:${period}`, () => walletProgression(address, Number(period)), agencyRefreshMs);
-  const table = playerProgressionPanel(players.value, selected, state, period);
+  const selected = period === "ALL" ? progression : scheduledWalletProgression(address, period, refreshStart);
+  const table = playerProgressionPanel(players.value, selected, state, period, refreshStart);
   if (progression.status !== "ready") {
     if (selected === progression) return overview + table;
     const status = progression.status === "error" ? loadError(progression, "All-time progression couldn't be loaded") : loading("Loading all-time MFL progression");
@@ -2704,14 +2806,22 @@ document.addEventListener("click", event => {
           if (resources.get(key)?.status !== "loading") resources.delete(key);
         }
         resources.delete(rosterKey);
-        const progressionKey = "wallet-progression:" + walletAddress;
-        for (const key of resources.keys()) {
-          if (key === progressionKey || key.startsWith(progressionKey + ":")) resources.delete(key);
-        }
       }
       resources.delete(button.dataset.key);
       render();
       break;
+    case "sort-progression": {
+      const state = filterFor("progression");
+      const key = button.dataset.field;
+      const current = progressionOrder(state);
+      const direction = current.key === key
+        ? (current.direction === "ascending" ? "descending" : "ascending")
+        : (key === "name" ? "ascending" : "descending");
+      state.progressionOrder = { key, direction };
+      state.page = 0;
+      render(true);
+      break;
+    }
     case "refresh-former": {
       resources.delete("wallet-players:" + walletAddress);
       for (const [key, entry] of resources) {

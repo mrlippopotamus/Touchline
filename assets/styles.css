@@ -618,8 +618,8 @@ input::placeholder, textarea::placeholder { color: var(--soft); }
 .club-progression-table thead .training-player-col { background: var(--panel-inset); }
 .club-progression-table tbody tr:hover .training-player-col { background: var(--panel-hover); }
 .club-progression-table td.stat-col { color: var(--muted); }
-:is(.club-progression-table, .club-squad-table) [aria-sort] { color: var(--lime-text); }
-.club-progression-table thead .stat-col, .club-squad-table thead th { padding-block: 4px; }
+:is(.club-progression-table, .club-squad-table, .wallet-progression-table) [aria-sort] { color: var(--lime-text); }
+.club-progression-table thead .stat-col, :is(.club-squad-table, .wallet-progression-table) thead th { padding-block: 4px; }
 .column-sort-button {
   min-height: 28px; padding: 3px 2px; border: 0; border-radius: 4px;
   background: transparent; color: inherit; font: inherit; letter-spacing: inherit; white-space: nowrap;
