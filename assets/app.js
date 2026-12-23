@@ -1583,6 +1583,7 @@ function matchStatTable(match) {
   const entry = resource("match-stats:" + match.id, () => clubMatchStats(match.id));
   const stats = entry.value;
   const fields = [
+    ["formation", "Starting formation", value => esc(formationLabel(value))],
     ["overall", "XI OVR", showNumber],
     ["xG", "Expected goals (xG)", value => value == null ? "—" : xgFormat.format(value)],
     ["possession", "Possession (est.)", value => value == null ? "—" : percentFormat.format(value / 100)],
